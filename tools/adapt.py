@@ -768,12 +768,12 @@ print("B14: original HUD profiling and glyph caching, VM front cache, exact coll
 # fixed worker affinities. The workers remain a shared job pool, not a
 # subsystem-per-core arrangement.
 replace(main, '#include <psp2/kernel/threadmgr.h>', '#include <psp2/kernel/threadmgr.h>\n#include <psp2/kernel/cpu.h>')
-replace(main, 'SceUID thread = sceKernelCreateThread("flipendo", EngineThread, enginePriority, 16 * 1024 * 1024, 0, 0, nullptr);',
+replace(main, 'SceUID thread = sceKernelCreateThread("nerfvita", EngineThread, enginePriority, 16 * 1024 * 1024, 0, 0, nullptr);',
     """const int engineMask = VitaConfigInt("engine_core0",1) ? SCE_KERNEL_CPU_MASK_USER_0 : 0;
-    SceUID thread = sceKernelCreateThread("flipendo", EngineThread, enginePriority, 16 * 1024 * 1024, 0, engineMask, nullptr);
+    SceUID thread = sceKernelCreateThread("nerfvita", EngineThread, enginePriority, 16 * 1024 * 1024, 0, engineMask, nullptr);
     if(thread < 0 && engineMask) {
         Log("B14 engine affinity request rejected; falling back to inherited mask");
-        thread = sceKernelCreateThread("flipendo", EngineThread, enginePriority, 16 * 1024 * 1024, 0, 0, nullptr);
+        thread = sceKernelCreateThread("nerfvita", EngineThread, enginePriority, 16 * 1024 * 1024, 0, 0, nullptr);
     }
     if(thread >= 0) Log(("B14 engine affinity mask="+std::to_string(sceKernelGetThreadCpuAffinityMask(thread))).c_str());""")
 # Variable-sized mesh jobs: a common queue hands out small chunks to any
