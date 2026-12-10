@@ -180,3 +180,7 @@ end = source.index("\n}\n", start)
 source = source[:end] + "\n" + bindings + source[end:]
 loop.write_text(source)
 print("B03 native control adapter installed.")
+
+# Nerf uses legacy keyboard-driven menus, not only UWindow's mouse flag.
+replace(loop, "VitaMenuMouse = viewport && viewport->bShowWindowsMouse();",
+    "VitaMenuMouse = viewport && (viewport->bShowWindowsMouse() || (viewport->Actor() && viewport->Actor()->bShowMenu()));")
