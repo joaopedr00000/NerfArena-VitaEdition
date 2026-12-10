@@ -92,7 +92,7 @@ try:
             if trace.is_file():
                 s=trace.read_text(errors="replace")
                 # W=87, mouse1=1; right stick separately observed in raw pad log.
-                report["input"]=all(f"key {k} 1 " in s and f"key {k} 0 " in s for k in (87,1))
+                report["input"]=all(f"key {k} 1 " in s and f"key {k} 0 " in s for k in (87,1)) and "look 1 " in s and "look 0 " in s
         report["emulator_exit"]=proc.poll()
 finally:
     if proc and proc.poll() is None:
