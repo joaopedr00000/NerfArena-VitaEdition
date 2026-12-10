@@ -20,6 +20,7 @@ bool started=false;
 unsigned lastButtons=0;
 int samples=0;
 bool looking=false;
+bool lastMenu=false;
 void trace(const char* what,int a,int b,int c,int d) {
     if (auto* f=std::fopen(VITA_DATA_ROOT "/input.log","a")) {
         std::fprintf(f,"%s %d %d %d %d\n",what,a,b,c,d);
@@ -80,13 +81,16 @@ void VitaPollPad() {
         lastButtons=b;
         const double lx=axis(pad.lx),ly=axis(pad.ly),rx=axis(pad.rx),ry=axis(pad.ry);
         const bool menu=VitaMenuMouse;
+        if(menu!=lastMenu) {
+            lastMenu=menu;
+            remx=remy=0;
+            trace("menu",menu,0,0,0);
+        }
         set(InputKey::Escape,b&SCE_CTRL_START);
         set(InputKey::Tab,b&SCE_CTRL_SELECT);
-        set(InputKey::Up,(b&SCE_CTRL_UP)||(menu&&ly<-.35));
-        set(InputKey::Down,(b&SCE_CTRL_DOWN)||(menu&&ly>.35));
-        set(InputKey::Left,menu&&((b&SCE_CTRL_LEFT)||lx<-.35));
-        set(InputKey::Right,menu&&((b&SCE_CTRL_RIGHT)||lx>.35));
-        set(InputKey::Enter,menu&&(b&SCE_CTRL_CROSS));
+        // UWindow menu controls use a software mouse, not keyboard focus.
+        set(InputKey::Up,!menu&&(b&SCE_CTRL_UP));
+        set(InputKey::Down,!menu&&(b&SCE_CTRL_DOWN));
         set(InputKey::Escape,menu&&(b&SCE_CTRL_CIRCLE));
         set(InputKey::W,!menu&&ly<-.35);
         set(InputKey::S,!menu&&ly>.35);
@@ -101,9 +105,16 @@ void VitaPollPad() {
         set(InputKey::Joy3,!menu&&(b&SCE_CTRL_LEFT));
         set(InputKey::Joy4,!menu&&(b&SCE_CTRL_RIGHT));
         if(menu) {
-            cx=std::clamp(cx+rx*520*dt,0.0,double(width-1));
-            cy=std::clamp(cy+ry*520*dt,0.0,double(height-1));
-            if(rx||ry) w->WindowHost->OnWindowMouseMove(point(w));
+            double mx=rx!=0 ? rx : lx;
+            double my=ry!=0 ? ry : ly;
+            if(b&SCE_CTRL_LEFT) mx=-1;
+            if(b&SCE_CTRL_RIGHT) mx=1;
+            if(b&SCE_CTRL_UP) my=-1;
+            if(b&SCE_CTRL_DOWN) my=1;
+            cx=std::clamp(cx+mx*520*dt,0.0,double(width-1));
+            cy=std::clamp(cy+my*520*dt,0.0,double(height-1));
+            // Synchronize the native pointer before dispatching a mouse click.
+            w->WindowHost->OnWindowMouseMove(point(w));
             SceTouchData touch{};
             if(sceTouchPeek(SCE_TOUCH_PORT_FRONT,&touch,1)>0 && touch.reportNum>0) {
                 cx=std::clamp(touch.report[0].x*width/1920.0,0.0,double(width-1));
@@ -114,7 +125,7 @@ void VitaPollPad() {
         } else {
             const double speed=1350.0*std::clamp(VitaConfigInt("camera_speed",100),25,400)/100.0;
             remx+=rx*std::sqrt(std::abs(rx))*speed*dt;
-            remy+=ry*std::sqrt(std::abs(ry))*speed*dt;
+            remy-=ry*std::sqrt(std::abs(ry))*speed*dt;
             const int dx=int(remx),dy=int(remy);
             remx-=dx; remy-=dy;
             if(dx||dy) w->WindowHost->OnWindowRawMouseMove(dx,dy);
