@@ -1,4 +1,4 @@
-"""Prepare Nerf B01 from pinned Flipendo and SurrealEngine revisions."""
+"""Prepare Nerf B02 from pinned Flipendo and SurrealEngine revisions."""
 from pathlib import Path
 import sys
 import zipfile
@@ -19,7 +19,7 @@ for old, new in [
     ("set(VITA_APP_TARGET  flipendo)", "set(VITA_APP_TARGET  nerfvita)"),
     ('"Harry Potter Flipendo"', '"Nerf Arena Blast Vita"'),
     ('"FLPD00001"', '"NERF00001"'),
-    ('"00.03"', '"00.01"'),
+    ('"00.03"', '"00.02"'),
     ('"ux0:data/flipendo"', '"ux0:data/nerfvita"'),
     ('"hp1"', '"game"'),
     ('"System/HP.exe"', '"System/Nerf.exe"'),
@@ -49,29 +49,99 @@ replace(cmake, "include(${CMAKE_CURRENT_LIST_DIR}/flipendo-vita.cmake)",
 main = vita / "vita_main.cpp"
 replace(main, '\t\t\targs.push_back("--skip-intro");   // HP1\'s New Game storybook', '\t\t\t// Nerf: no Harry Potter intro override')
 replace(main, 'Root + "/flipendo.log"', 'Root + "/nerf.log"')
-replace(main, 'args.push_back("--fps=30");', 'args.push_back("--fps=60");')
+replace(main, 'args.push_back("--fps=30");', 'args.push_back("--fps=30");')
 replace(main, 'setenv("HOME", Root, 1);', 'setenv("HOME", Root, 1);\n\t\t\tsetenv("VITA_BENCH", "1", 0);')
 replace(main, 'std::remove(VITA_DATA_ROOT "/vita-main.log");', 'std::remove(VITA_DATA_ROOT "/vita-main-prev.log");\n\tstd::rename(VITA_DATA_ROOT "/vita-main.log", VITA_DATA_ROOT "/vita-main-prev.log");\n\tstd::remove(VITA_DATA_ROOT "/nerf-prev.log");\n\tstd::rename(VITA_DATA_ROOT "/nerf.log", VITA_DATA_ROOT "/nerf-prev.log");')
 replace(main, 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE))\n\t\tLog', 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE) && !FolderExists(gameFolder + "/System/nerf.exe"))\n\t\tLog')
 s = main.read_text()
 s = re.sub(r"#ifndef VITA_HP2\n\t// The save slot page.*?\n#endif", "", s, count=1, flags=re.S)
-s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B01: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
+s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B02: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
 s = s.replace('sceKernelCreateThread("flipendo"', 'sceKernelCreateThread("nerfvita"')
 # Return nonzero when the engine fails rather than reporting normal termination.
 s = s.replace('sceKernelExitProcess(0);\n\treturn 0;', 'sceKernelExitProcess(status);\n\treturn status;')
 main.write_text(s)
 
-# Conservative first-run defaults: retain generic renderer optimizations, disable
-# HP-specific script replacements and actor throttling until measured in Nerf.
-(vita / "render.cfg").write_text(
-    "fps_lock=60\nfps_counter=2\ntick_static=1\ntick_far_distance=0\n"
+# Diagnostic profile: minimize graphics concurrency and memory pressure.
+# Leave the engine's game logic intact and trace the first 12 frames.
+config = (
+    "fps_lock=30\nfps_counter=0\ntick_static=1\ntick_far_distance=0\n"
     "tick_far_visible=0\nmesh_lod=0\nuwindow_natives=0\ngri_timer=0\n"
-    "skin_cache_age=0\n"
+    "skin_cache_age=0\nskin_cache=0\nmesh_threads=0\nface_threads=0\n"
+    "entry_tick_rate=1\ngl_thread=0\nsurface_cache=0\nsurface_batching=0\n"
+    "atlas_direct=0\natlas_pages=2\ntexture_budget_mb=24\n"
+    "display_buffers=2\n"
 )
-# Request 2x MSAA before GL context creation; hardware/SDL support remains unverified.
+(vita / "render.cfg").write_text(config)
+# Install the diagnostic defaults once, preserving the previous configuration.
+# An existing marker means the user is free to tune settings without reset.
+replace(main, "\tInstallBundledFiles();",
+    '\tif (!FolderExists(std::string(Root) + "/b02-config-installed"))\n'
+    '\t{\n'
+    '\t\tconst std::string current = std::string(Root) + "/render.cfg";\n'
+    '\t\tconst std::string backup = std::string(Root) + "/render-b01.cfg";\n'
+    '\t\tif (FolderExists(current) && !FolderExists(backup)) CopyFile(current, backup);\n'
+    '\t\tif (CopyFile("app0:data/render.cfg", current))\n'
+    '\t\t{\n'
+    '\t\t\tFILE* marker = fopen((std::string(Root) + "/b02-config-installed").c_str(), "w");\n'
+    '\t\t\tif (marker) fclose(marker);\n'
+    '\t\t\tLog("B02 diagnostic render.cfg installed");\n'
+    '\t\t}\n'
+    '\t}\n'
+    '\tstd::remove(VITA_DATA_ROOT "/frame-trace-prev.log");\n'
+    '\tstd::rename(VITA_DATA_ROOT "/frame-trace.log", VITA_DATA_ROOT "/frame-trace-prev.log");\n'
+    '\tInstallBundledFiles();')
+# Disable MSAA for this diagnostic build only. Restore after baseline validation.
 window = engine / "SurrealWidgets/src/window/sdl2/sdl2_display_window.cpp"
 replace(window, "m_GLContext = SDL_GL_CreateContext(Handle.window);",
-        "#ifdef __vita__\n\tSDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);\n"
-        "\tSDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 2);\n#endif\n\t"
+        "#ifdef __vita__\n\tSDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);\n"
+        "\tSDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);\n#endif\n\t"
         "m_GLContext = SDL_GL_CreateContext(Handle.window);")
-print("B01 source adaptation applied; native build and runtime validation are separate gates.")
+
+# Synchronous, independently flushed trace survives a host-side emulator crash.
+loop = engine / "SurrealEngine/Engine.cpp"
+replace(loop, '#include "Precomp.h"', '#include "Precomp.h"\n#include <cstdio>')
+replace(loop, "\twhile (!quit)\n\t{",
+    '\tunsigned nerfFrame = 0;\n'
+    '\tauto nerfTrace = [&](const char* stage) {\n'
+    '\t\tif (nerfFrame > 12) return;\n'
+    '\t\tif (auto* f = std::fopen(VITA_DATA_ROOT "/frame-trace.log", "a")) {\n'
+    '\t\t\tstd::fprintf(f, "frame %u: %s\\n", nerfFrame, stage);\n'
+    '\t\t\tstd::fclose(f);\n'
+    '\t\t}\n'
+    '\t};\n'
+    '\twhile (!quit)\n\t{\n'
+    '\t\t++nerfFrame;\n\t\tnerfTrace("loop begin");')
+for anchor, stage in [
+    ("UpdateInput(realTimeElapsed);", "input"),
+    ("// vita-timers:console", "console tick"),
+    ("// vita-timers:level", "level tick"),
+    ("// vita-calcviewtimer", "camera"),
+    ("// vita-timers:audio", "audio"),
+    ("// vita-timers:draw", "render"),
+]:
+    source = loop.read_text()
+    lines = source.splitlines(keepends=True)
+    hits = [i for i, line in enumerate(lines) if anchor in line]
+    if not hits:
+        raise RuntimeError("trace anchor absent: " + anchor)
+    # Some patched paths may contain more than one call; instrument all.
+    for i in reversed(hits):
+        line = lines[i]
+        indent = re.match(r"\s*", line).group()
+        # The upstream timer hooks wrap the call in braces; the trace
+        # is kept within a single statement to preserve unbraced if/else.
+        body = line.strip()
+        if body.startswith("{") and "}" in body:
+            body = "{ nerfTrace(\"before " + stage + "\"); " + body + " nerfTrace(\"after " + stage + "\"); }"
+            # Preserve the upstream trailing comment outside the block.
+            if "//" in body:
+                before, comment = body.split("//", 1)
+                tail = ' nerfTrace("after ' + stage + '"); }'
+                body = before.rstrip() + tail + " // " + comment.removesuffix(tail).strip()
+        elif body == anchor:
+            body = '{ nerfTrace("before ' + stage + '"); ' + body + ' nerfTrace("after ' + stage + '"); }'
+        else:
+            raise RuntimeError("unexpected trace anchor form: " + body)
+        lines[i] = indent + body + "\n"
+    loop.write_text("".join(lines))
+print("B02 diagnostic adaptation applied.")
