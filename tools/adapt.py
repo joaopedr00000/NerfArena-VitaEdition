@@ -1,4 +1,4 @@
-"""Prepare Nerf B02 from pinned Flipendo and SurrealEngine revisions."""
+"""Prepare Nerf B03 from pinned Flipendo and SurrealEngine revisions."""
 from pathlib import Path
 import sys
 import zipfile
@@ -19,7 +19,7 @@ for old, new in [
     ("set(VITA_APP_TARGET  flipendo)", "set(VITA_APP_TARGET  nerfvita)"),
     ('"Harry Potter Flipendo"', '"Nerf Arena Blast Vita"'),
     ('"FLPD00001"', '"NERF00001"'),
-    ('"00.03"', '"00.02"'),
+    ('"00.03"', '"00.03"'),
     ('"ux0:data/flipendo"', '"ux0:data/nerfvita"'),
     ('"hp1"', '"game"'),
     ('"System/HP.exe"', '"System/Nerf.exe"'),
@@ -50,12 +50,11 @@ main = vita / "vita_main.cpp"
 replace(main, '\t\t\targs.push_back("--skip-intro");   // HP1\'s New Game storybook', '\t\t\t// Nerf: no Harry Potter intro override')
 replace(main, 'Root + "/flipendo.log"', 'Root + "/nerf.log"')
 replace(main, 'args.push_back("--fps=30");', 'args.push_back("--fps=30");')
-replace(main, 'setenv("HOME", Root, 1);', 'setenv("HOME", Root, 1);\n\t\t\tsetenv("VITA_BENCH", "1", 0);')
 replace(main, 'std::remove(VITA_DATA_ROOT "/vita-main.log");', 'std::remove(VITA_DATA_ROOT "/vita-main-prev.log");\n\tstd::rename(VITA_DATA_ROOT "/vita-main.log", VITA_DATA_ROOT "/vita-main-prev.log");\n\tstd::remove(VITA_DATA_ROOT "/nerf-prev.log");\n\tstd::rename(VITA_DATA_ROOT "/nerf.log", VITA_DATA_ROOT "/nerf-prev.log");')
 replace(main, 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE))\n\t\tLog', 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE) && !FolderExists(gameFolder + "/System/nerf.exe"))\n\t\tLog')
 s = main.read_text()
 s = re.sub(r"#ifndef VITA_HP2\n\t// The save slot page.*?\n#endif", "", s, count=1, flags=re.S)
-s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B02: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
+s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B03: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
 s = s.replace('sceKernelCreateThread("flipendo"', 'sceKernelCreateThread("nerfvita"')
 # Return nonzero when the engine fails rather than reporting normal termination.
 s = s.replace('sceKernelExitProcess(0);\n\treturn 0;', 'sceKernelExitProcess(status);\n\treturn status;')
@@ -75,16 +74,16 @@ config = (
 # Install the diagnostic defaults once, preserving the previous configuration.
 # An existing marker means the user is free to tune settings without reset.
 replace(main, "\tInstallBundledFiles();",
-    '\tif (!FolderExists(std::string(Root) + "/b02-config-installed"))\n'
+    '\tif (!FolderExists(std::string(Root) + "/b03-config-installed"))\n'
     '\t{\n'
     '\t\tconst std::string current = std::string(Root) + "/render.cfg";\n'
-    '\t\tconst std::string backup = std::string(Root) + "/render-b01.cfg";\n'
+    '\t\tconst std::string backup = std::string(Root) + "/render-b02.cfg";\n'
     '\t\tif (FolderExists(current) && !FolderExists(backup)) CopyFile(current, backup);\n'
     '\t\tif (CopyFile("app0:data/render.cfg", current))\n'
     '\t\t{\n'
     '\t\t\tFILE* marker = fopen((std::string(Root) + "/b02-config-installed").c_str(), "w");\n'
     '\t\t\tif (marker) fclose(marker);\n'
-    '\t\t\tLog("B02 diagnostic render.cfg installed");\n'
+    '\t\t\tLog("B03 diagnostic render.cfg installed");\n'
     '\t\t}\n'
     '\t}\n'
     '\tstd::remove(VITA_DATA_ROOT "/frame-trace-prev.log");\n'
@@ -145,3 +144,39 @@ for anchor, stage in [
         lines[i] = indent + body + "\n"
     loop.write_text("".join(lines))
 print("B02 diagnostic adaptation applied.")
+
+# Native controls do not depend on SDL controller enumeration.
+adapter = Path(__file__).resolve().parent / "nerf_input.cpp"
+(vita / "vita_input.cpp").write_text(adapter.read_text())
+# Prevent SDL joystick events from sending duplicate button events.
+for direction in ("Down", "Up"):
+    replace(window,
+        f"WindowHost->OnWindowKey{direction}(GameControllerButtonToInputKey((SDL_GameControllerButton)event.button));",
+        "// Nerf: native polling dispatches controller events.")
+# Explicit bindings are scoped to this port and remain in memory.
+# Original keyboard/mouse keys not used by the native adapter remain unchanged.
+bindings = """
+    keybindings["W"] = "Axis aBaseY Speed=+300.0";
+    keybindings["S"] = "Axis aBaseY Speed=-300.0";
+    keybindings["A"] = "Axis aStrafe Speed=-300.0";
+    keybindings["D"] = "Axis aStrafe Speed=+300.0";
+    keybindings["MouseX"] = "Axis aMouseX Speed=6.0";
+    keybindings["MouseY"] = "Axis aMouseY Speed=6.0";
+    keybindings["LeftMouse"] = "Button bFire | Fire";
+    keybindings["RightMouse"] = "Button bAltFire | AltFire";
+    keybindings["Space"] = "Jump";
+    keybindings["Ctrl"] = "Button bDuck";
+    keybindings["Escape"] = "ShowMenu";
+    keybindings["Tab"] = "ShowScores";
+    keybindings["Joy1"] = "NextWeapon";
+    keybindings["Joy2"] = "Grab";
+    keybindings["Joy3"] = "PrevWeapon";
+    keybindings["Joy4"] = "NextWeapon";
+"""
+replace(loop, "void Engine::LoadKeybindings()", "void Engine::LoadKeybindings()")
+source = loop.read_text()
+start = source.index("void Engine::LoadKeybindings()")
+end = source.index("\n}\n", start)
+source = source[:end] + "\n" + bindings + source[end:]
+loop.write_text(source)
+print("B03 native control adapter installed.")
