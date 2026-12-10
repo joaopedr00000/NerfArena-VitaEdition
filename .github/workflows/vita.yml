@@ -1,4 +1,4 @@
-name: B13 - native Vita experimental build
+name: B14 - native Vita experimental build
 on:
   push:
     branches: [main]
@@ -33,15 +33,15 @@ jobs:
             cmake --build build -j2
             test -s build/nerfvita.vpk
             cd build
-            mv nerfvita.vpk NerfArena-Vita-B13.vpk
-            sha256sum NerfArena-Vita-B13.vpk > NerfArena-Vita-B13.vpk.sha256
-            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita-B13.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.13\" in z.read(\"sce_sys/param.sfo\"); assert b\"NERF00001\" in z.read(\"sce_sys/param.sfo\")"
+            mv nerfvita.vpk NerfArena-Vita-B14.vpk
+            sha256sum NerfArena-Vita-B14.vpk > NerfArena-Vita-B14.vpk.sha256
+            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita-B14.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.14\" in z.read(\"sce_sys/param.sfo\"); assert b\"NERF00001\" in z.read(\"sce_sys/param.sfo\")"
           ' 2>&1 | tee work/build.log
       - name: Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: B13-diagnostics
+          name: B14-diagnostics
           path: |
             work/*.log
             work/flipendo/vita/build/CMakeCache.txt
@@ -51,10 +51,10 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: NerfArena-Vita-B13-experimental
+          name: NerfArena-Vita-B14-experimental
           path: |
-            work/flipendo/vita/build/NerfArena-Vita-B13.vpk
-            work/flipendo/vita/build/NerfArena-Vita-B13.vpk.sha256
+            work/flipendo/vita/build/NerfArena-Vita-B14.vpk
+            work/flipendo/vita/build/NerfArena-Vita-B14.vpk.sha256
             tools/prepare.sh
             tools/adapt.py
           if-no-files-found: error

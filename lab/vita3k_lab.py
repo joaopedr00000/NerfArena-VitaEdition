@@ -16,8 +16,8 @@ p.add_argument("--game",type=Path,required=True,help="Original PC installation d
 p.add_argument("--vpk",type=Path,required=True)
 p.add_argument("--out",type=Path,required=True,help="New, empty test directory")
 p.add_argument("--backend",choices=("Vulkan","OpenGL"),default="OpenGL")
-p.add_argument("--build",default="B13")
-p.add_argument("--profile",choices=("native","scaled","serial","threaded","diagnostic","lighting-off","cache-off"),default="native")
+p.add_argument("--build",default="B14")
+p.add_argument("--profile",choices=("native","scaled","serial","threaded","diagnostic","lighting-off","cache-off","collision-serial","affinity-auto"),default="native")
 p.add_argument("--seconds",type=int,default=120)
 p.add_argument("--level",default="PM-Amateur")
 a=p.parse_args()
@@ -62,6 +62,8 @@ if a.profile=="threaded": profile["gl_thread"]=1
 if a.profile=="diagnostic": profile.update(section_timers=1,probes=1,script_profile=1,vm_laps=1,probe_every=30)
 if a.profile=="lighting-off": profile["classic_light_cache"]=0
 if a.profile=="cache-off": profile.update(font_cache=0,vm_front_cache=0)
+if a.profile=="collision-serial": profile["collision_parallel"]=0
+if a.profile=="affinity-auto": profile["engine_core0"]=0
 cfg_lines={line.split("=",1)[0]:line.split("=",1)[1] for line in settings.splitlines() if "=" in line and not line.startswith("#")}
 cfg_lines.update({k:str(v) for k,v in profile.items()})
 (data/f"render-{a.build}.cfg").write_text("".join(f"{k}={v}\n" for k,v in cfg_lines.items()))
