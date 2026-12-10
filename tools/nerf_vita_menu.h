@@ -35,7 +35,7 @@ inline void Adapt(UObject* console) {
     static bool announced = false;
     if (!announced) {
         announced = true;
-        if (auto* f = std::fopen(VITA_DATA_ROOT "/menu-B16.log", "w")) {
+        if (auto* f = std::fopen(VITA_DATA_ROOT "/menu-B17.log", "w")) {
             std::fprintf(f, "Original Nerf PDA active; desktop settings adaptation applied\n");
             std::fclose(f);
         }
