@@ -1,4 +1,4 @@
-"""Prepare Nerf B04 from pinned Flipendo and SurrealEngine revisions."""
+"""Prepare Nerf B07 from pinned Flipendo and SurrealEngine revisions."""
 from pathlib import Path
 import sys
 import zipfile
@@ -19,7 +19,7 @@ for old, new in [
     ("set(VITA_APP_TARGET  flipendo)", "set(VITA_APP_TARGET  nerfvita)"),
     ('"Harry Potter Flipendo"', '"Nerf Arena Blast Vita"'),
     ('"FLPD00001"', '"NERF00001"'),
-    ('"00.03"', '"00.04"'),
+    ('"00.03"', '"00.07"'),
     ('"ux0:data/flipendo"', '"ux0:data/nerfvita"'),
     ('"hp1"', '"game"'),
     ('"System/HP.exe"', '"System/Nerf.exe"'),
@@ -49,12 +49,12 @@ replace(cmake, "include(${CMAKE_CURRENT_LIST_DIR}/flipendo-vita.cmake)",
 main = vita / "vita_main.cpp"
 replace(main, '\t\t\targs.push_back("--skip-intro");   // HP1\'s New Game storybook', '\t\t\t// Nerf: no Harry Potter intro override')
 replace(main, 'Root + "/flipendo.log"', 'Root + "/nerf.log"')
-replace(main, 'args.push_back("--fps=30");', 'args.push_back("--fps=30");')
+replace(main, 'args.push_back("--fps=30");', 'args.push_back("--fps=60");')
 replace(main, 'std::remove(VITA_DATA_ROOT "/vita-main.log");', 'std::remove(VITA_DATA_ROOT "/vita-main-prev.log");\n\tstd::rename(VITA_DATA_ROOT "/vita-main.log", VITA_DATA_ROOT "/vita-main-prev.log");\n\tstd::remove(VITA_DATA_ROOT "/nerf-prev.log");\n\tstd::rename(VITA_DATA_ROOT "/nerf.log", VITA_DATA_ROOT "/nerf-prev.log");')
 replace(main, 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE))\n\t\tLog', 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE) && !FolderExists(gameFolder + "/System/nerf.exe"))\n\t\tLog')
 s = main.read_text()
 s = re.sub(r"#ifndef VITA_HP2\n\t// The save slot page.*?\n#endif", "", s, count=1, flags=re.S)
-s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B04: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
+s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B07: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
 s = s.replace('sceKernelCreateThread("flipendo"', 'sceKernelCreateThread("nerfvita"')
 # Return nonzero when the engine fails rather than reporting normal termination.
 s = s.replace('sceKernelExitProcess(0);\n\treturn 0;', 'sceKernelExitProcess(status);\n\treturn status;')
@@ -62,28 +62,35 @@ main.write_text(s)
 
 # Diagnostic profile: minimize graphics concurrency and memory pressure.
 # Leave the engine's game logic intact and trace the first 12 frames.
+# Combined B05-B07 experimental baseline: parallel CPU jobs, static actor
+# pruning and batched lightmaps. Keep GL queue and geometry cache opt-in
+# because the first B01 crashed with both enabled.
 config = (
-    "fps_lock=30\nfps_counter=0\ntick_static=1\ntick_far_distance=0\n"
+    "fps_lock=60\nfps_counter=1\ntick_static=0\ntick_far_distance=0\n"
     "tick_far_visible=0\nmesh_lod=0\nuwindow_natives=0\ngri_timer=0\n"
-    "skin_cache_age=0\nskin_cache=0\nmesh_threads=0\nface_threads=0\n"
-    "entry_tick_rate=1\ngl_thread=0\nsurface_cache=0\nsurface_batching=0\n"
-    "atlas_direct=0\natlas_pages=2\ntexture_budget_mb=24\n"
-    "display_buffers=2\n"
+    "skin_cache_age=0\nskin_cache=1\nmesh_threads=2\nface_threads=1\n"
+    "anim_threads=0\nparallel_vis=2\nentry_tick_rate=1\n"
+    "gl_thread=0\nsurface_cache=0\nsurface_batching=1\n"
+    "atlas_direct=1\natlas_pages=2\ntexture_budget_mb=24\n"
+    "mesh_fast=1\ntrace_cache=1\nmover_trace=1\nbspinfo_cache=1\n"
+    "lightmap_skip=1\nlightmap_incremental=1\ndynamic_light_list=1\n"
+    "section_timers=0\nprobes=0\ndisplay_buffers=2\n"
+    "aim_assist=15\n"
 )
 (vita / "render.cfg").write_text(config)
 # Install the diagnostic defaults once, preserving the previous configuration.
 # An existing marker means the user is free to tune settings without reset.
 replace(main, "\tInstallBundledFiles();",
-    '\tif (!FolderExists(std::string(Root) + "/b03-config-installed"))\n'
+    '\tif (!FolderExists(std::string(Root) + "/b07-config-installed"))\n'
     '\t{\n'
     '\t\tconst std::string current = std::string(Root) + "/render.cfg";\n'
-    '\t\tconst std::string backup = std::string(Root) + "/render-b02.cfg";\n'
+    '\t\tconst std::string backup = std::string(Root) + "/render-b04.cfg";\n'
     '\t\tif (FolderExists(current) && !FolderExists(backup)) CopyFile(current, backup);\n'
     '\t\tif (CopyFile("app0:data/render.cfg", current))\n'
     '\t\t{\n'
     '\t\t\tFILE* marker = fopen((std::string(Root) + "/b02-config-installed").c_str(), "w");\n'
     '\t\t\tif (marker) fclose(marker);\n'
-    '\t\t\tLog("B03 diagnostic render.cfg installed");\n'
+    '\t\t\tLog("B07 performance render.cfg installed");\n'
     '\t\t}\n'
     '\t}\n'
     '\tstd::remove(VITA_DATA_ROOT "/frame-trace-prev.log");\n'
@@ -213,3 +220,44 @@ replace(loop, "void Engine::OnWindowMouseMove(const Point& pos)\n{",
         }
     }""")
 print("B04: UWindow software cursor bridge installed.")
+
+# B06: do not blindly skip every static actor. Exact stock Light/PathNode
+# classes, no owner, no timer, no active physics or AlwaysTick only.
+level = engine / "SurrealEngine/Packages/Engine/Resources/Level/ULevel.cpp"
+replace(level, "if (!VitaTickStatic() && actor->bStatic())",
+    'if (!VitaTickStatic() && actor->bStatic() && !actor->bAlwaysTick() && '
+    '!actor->Owner() && actor->TimerRate() == 0.0f && actor->Physics() == 0 && '
+    '(UObject::GetUClassName(actor) == "Light" || UObject::GetUClassName(actor) == "PathNode"))')
+
+# Micro aim assist: only slow already-requested camera motion, no snapping,
+# no tracking, no firing automation, no projectile trajectory changes.
+# Reuse the original engine target selector (team/health/LOS checks).
+replace(loop, "void Engine::OnWindowRawMouseMove(int dx, int dy)\n{",
+    """void Engine::OnWindowRawMouseMove(int dx, int dy)
+{
+    static const int assist = std::clamp(VitaConfigInt("aim_assist", 15), 0, 25);
+    if (assist && !VitaMenuMouse && !playingAvi && LevelInfo && LevelInfo->NetMode() == 0 &&
+        viewport && viewport->Actor() && viewport->Actor()->Health() > 0 && (dx || dy))
+    {
+        auto* player = viewport->Actor();
+        float bestAim = 0.997564f; // cos(4 degrees)
+        float bestDist = 0.0f;
+        const vec3 forward = Coords::Rotation(CameraRotation).XAxis;
+        if (player->PickTarget(bestAim, bestDist, forward, CameraLocation))
+        {
+            const float strength = assist / 100.0f;
+            const float factor = 1.0f - strength;
+            auto slow = [factor](int n) {
+                if (n == 0) return 0;
+                const int v = int(n * factor);
+                return v == 0 ? (n > 0 ? 1 : -1) : v;
+            };
+            dx = slow(dx);
+            dy = slow(dy);
+        }
+    }""")
+# Cache config lookup in the per-frame native input path, avoiding card I/O.
+inp = vita / "vita_input.cpp"
+replace(inp, 'const double speed=1350.0*std::clamp(VitaConfigInt("camera_speed",100),25,400)/100.0;',
+    'static const double speed=1350.0*std::clamp(VitaConfigInt("camera_speed",100),25,400)/100.0;')
+print("B07: experimental performance settings and micro aim slowdown installed.")
