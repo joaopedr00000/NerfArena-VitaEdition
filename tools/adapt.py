@@ -639,7 +639,7 @@ replace(font_cpp, "void UFont::SetNativeGlyphs(UTexture* texture, Array<FontChar
 # keep stable hit ordering, world hits, and exact fractions.
 trace=engine/"SurrealEngine/Collision/TopLevel/TraceTest.cpp"
 replace(trace, "\t\t\tif (seenActors.find(hit.Actor) == seenActors.end())\n\t\t\t{\n\t\t\t\tseenActors.insert(hit.Actor);",
-    """            const bool small=hits.size()<=16;
+    """            const bool small=(hits.end()-hits.begin())<=16;
             const bool fresh=small
                 ? std::find_if(uniqueHits.begin(),uniqueHits.end(),[&](const auto& old){return old.Actor==hit.Actor;})==uniqueHits.end()
                 : seenActors.insert(hit.Actor).second;
