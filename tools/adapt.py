@@ -810,7 +810,7 @@ replace(aabb, "\t\t\t\t// Check for collision for any bevel plane we need to ins
 # A single pending world query at a time; never interrupt existing mesh
 # or lighting work. If a worker throws, rerun on the main thread. The
 # RAII join also handles an exception during actor traversal.
-replace(trace, '#include "TraceTest.h"', '#include "TraceTest.h"\n#include "VitaJobs.h"')
+replace(trace, '#include "TraceTest.h"', '#include "TraceTest.h"\n#include "VitaJobs.h"\n#include "Packages/Engine/Resources/Level/UModel.h"')
 s=trace.read_text()
 start=s.index("CollisionHitList TraceTester::Trace(")
 end=s.index("bool TraceTester::TraceAnyHit(",start)
