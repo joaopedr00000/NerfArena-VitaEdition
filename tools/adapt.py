@@ -1,4 +1,4 @@
-"""Prepare Nerf B03 from pinned Flipendo and SurrealEngine revisions."""
+"""Prepare Nerf B04 from pinned Flipendo and SurrealEngine revisions."""
 from pathlib import Path
 import sys
 import zipfile
@@ -19,7 +19,7 @@ for old, new in [
     ("set(VITA_APP_TARGET  flipendo)", "set(VITA_APP_TARGET  nerfvita)"),
     ('"Harry Potter Flipendo"', '"Nerf Arena Blast Vita"'),
     ('"FLPD00001"', '"NERF00001"'),
-    ('"00.03"', '"00.03"'),
+    ('"00.03"', '"00.04"'),
     ('"ux0:data/flipendo"', '"ux0:data/nerfvita"'),
     ('"hp1"', '"game"'),
     ('"System/HP.exe"', '"System/Nerf.exe"'),
@@ -54,7 +54,7 @@ replace(main, 'std::remove(VITA_DATA_ROOT "/vita-main.log");', 'std::remove(VITA
 replace(main, 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE))\n\t\tLog', 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE) && !FolderExists(gameFolder + "/System/nerf.exe"))\n\t\tLog')
 s = main.read_text()
 s = re.sub(r"#ifndef VITA_HP2\n\t// The save slot page.*?\n#endif", "", s, count=1, flags=re.S)
-s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B03: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
+s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B04: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
 s = s.replace('sceKernelCreateThread("flipendo"', 'sceKernelCreateThread("nerfvita"')
 # Return nonzero when the engine fails rather than reporting normal termination.
 s = s.replace('sceKernelExitProcess(0);\n\treturn 0;', 'sceKernelExitProcess(status);\n\treturn status;')
@@ -184,3 +184,32 @@ print("B03 native control adapter installed.")
 # Nerf uses legacy keyboard-driven menus, not only UWindow's mouse flag.
 replace(loop, "VitaMenuMouse = viewport && viewport->bShowWindowsMouse();",
     "VitaMenuMouse = viewport && (viewport->bShowWindowsMouse() || (viewport->Actor() && viewport->Actor()->bShowMenu()));")
+
+# The Vita has no OS mouse cursor. Keep the UWindow software cursor enabled,
+# and forward absolute controller/touch positions directly to WindowConsole.
+replace(loop, "void Engine::TickWindow()\n{",
+    "void Engine::TickWindow()\n{\n\tif (viewport) viewport->bWindowsMouseAvailable() = false;")
+replace(loop, "void Engine::OnWindowMouseMove(const Point& pos)\n{",
+    """void Engine::OnWindowMouseMove(const Point& pos)
+{
+    if (!playingAvi && VitaMenuMouse && console && window &&
+        console->HasProperty("Root") && console->HasProperty("MouseX") &&
+        console->HasProperty("MouseY"))
+    {
+        auto* root = console->GetUObject("Root");
+        if (root && root->HasProperty("GUIScale"))
+        {
+            const float scale = std::max(0.01f, root->GetFloat("GUIScale"));
+            const float x = float(pos.x * window->GetDpiScale()) / scale;
+            const float y = float(pos.y * window->GetDpiScale()) / scale;
+            if (console->GetFloat("MouseX") != x || console->GetFloat("MouseY") != y)
+            {
+                console->SetFloat("MouseX", x);
+                console->SetFloat("MouseY", y);
+                // MoveMouse refreshes the window under the cursor before the click.
+                CallEvent(root, "MoveMouse", { ExpressionValue::FloatValue(x), ExpressionValue::FloatValue(y) });
+            }
+            return;
+        }
+    }""")
+print("B04: UWindow software cursor bridge installed.")
