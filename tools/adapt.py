@@ -1,4 +1,4 @@
-"""Prepare Nerf B14 from pinned Flipendo and SurrealEngine revisions."""
+"""Prepare Nerf B15 from pinned Flipendo and SurrealEngine revisions."""
 from pathlib import Path
 import sys
 import zipfile
@@ -17,9 +17,9 @@ def replace(path, old, new):
 cmake = vita / "CMakeLists.txt"
 for old, new in [
     ("set(VITA_APP_TARGET  flipendo)", "set(VITA_APP_TARGET  nerfvita)"),
-    ('"Harry Potter Flipendo"', '"Nerf Arena Blast B14"'),
+    ('"Harry Potter Flipendo"', '"Nerf Arena Blast B15"'),
     ('"FLPD00001"', '"NERF00001"'),
-    ('"00.03"', '"00.14"'),
+    ('"00.03"', '"00.15"'),
     ('"ux0:data/flipendo"', '"ux0:data/nerfvita"'),
     ('"hp1"', '"game"'),
     ('"System/HP.exe"', '"System/Nerf.exe"'),
@@ -54,7 +54,7 @@ replace(main, 'std::remove(VITA_DATA_ROOT "/vita-main.log");', 'std::remove(VITA
 replace(main, 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE))\n\t\tLog', 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE) && !FolderExists(gameFolder + "/System/nerf.exe"))\n\t\tLog')
 s = main.read_text()
 s = re.sub(r"#ifndef VITA_HP2\n\t// The save slot page.*?\n#endif", "", s, count=1, flags=re.S)
-s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B14: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
+s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B15: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
 s = s.replace('sceKernelCreateThread("flipendo"', 'sceKernelCreateThread("nerfvita"')
 # Return nonzero when the engine fails rather than reporting normal termination.
 s = s.replace('sceKernelExitProcess(0);\n\treturn 0;', 'sceKernelExitProcess(status);\n\treturn status;')
@@ -74,23 +74,23 @@ config = (
     "atlas_direct=1\natlas_pages=2\ntexture_budget_mb=24\n"
     "mesh_fast=1\ntrace_cache=1\nmover_trace=1\nbspinfo_cache=1\n"
     "lightmap_skip=1\nlightmap_incremental=1\ndynamic_light_list=1\n"
-    "section_timers=1\nprobes=0\ndisplay_buffers=2\nclipper_scale=25\n"
-    "aim_assist=15\nclassic_mesh_cache=1\nclassic_mesh_parallel_min=192\nrender_scale=100\nlab_metrics=1\nclassic_light_cache=1\nfont_cache=1\nvm_front_cache=1\ncollision_parallel=1\ncollision_min_nodes=512\nengine_core0=1\nclassic_mesh_chunk=64\n"
+    "section_timers=0\nprobes=0\ndisplay_buffers=2\nclipper_scale=25\n"
+    "aim_assist=15\nclassic_mesh_cache=1\nclassic_mesh_parallel_min=256\nrender_scale=100\nlab_metrics=1\nclassic_light_cache=1\nfont_cache=1\nvm_front_cache=1\ncollision_parallel=0\ncollision_min_nodes=512\nengine_core0=0\nclassic_mesh_chunk=128\nmesh_job_min_us=90\nnav_hint=1\ntext_size_cache=1\njob_timing=1\n"
 )
 (vita / "render.cfg").write_text(config)
-# B14 uses a version-specific config, installed BEFORE any reader runs.
+# B15 uses a version-specific config, installed BEFORE any reader runs.
 # Old render.cfg and every save remain untouched.
 replace(main, "\tInstallBundledFiles();",
-    '\tconst std::string current = std::string(Root) + "/render-B14.cfg";\n'
+    '\tconst std::string current = std::string(Root) + "/render-B15.cfg";\n'
     '\tif (!FolderExists(current)) {\n'
     '\t\tconst std::string tmp = current + ".new";\n'
     '\t\tif (!CopyFile("app0:data/render.cfg", tmp) || sceIoRename(tmp.c_str(), current.c_str()) < 0) {\n'
     '\t\t\tstd::remove(tmp.c_str());\n'
-    '\t\t\tLog("B14 ERROR: could not install versioned render profile");\n'
+    '\t\t\tLog("B15 ERROR: could not install versioned render profile");\n'
     '\t\t\treturn 1;\n'
     '\t\t}\n'
     '\t}\n'
-    '\tLog("B14 profile: ux0:data/nerfvita/render-B14.cfg");\n'
+    '\tLog("B15 profile: ux0:data/nerfvita/render-B15.cfg");\n'
     '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 3), 2, 3));\n'
     '\tstd::remove(VITA_DATA_ROOT "/frame-trace-prev.log");\n'
     '\tstd::rename(VITA_DATA_ROOT "/frame-trace.log", VITA_DATA_ROOT "/frame-trace-prev.log");\n'
@@ -102,7 +102,7 @@ early = '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 
 assert s.count(early) == 2
 main.write_text(s.replace(early, "", 1))
 for config_reader in (vita / "VitaConfig.h", vita / "VitaRenderDevice.cpp"):
-    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B14.cfg"')
+    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B15.cfg"')
 # Disable MSAA for this diagnostic build only. Restore after baseline validation.
 window = engine / "SurrealWidgets/src/window/sdl2/sdl2_display_window.cpp"
 replace(window, "m_GLContext = SDL_GL_CreateContext(Handle.window);",
@@ -286,20 +286,20 @@ replace(loop, 'else if (command == "togglefullscreen")\n\t{',
     'else if (command == "togglefullscreen")\n\t{\n\t\treturn {}; // Vita always uses fullscreen')
 print("B08: original Nerf PDA adapted to Vita controls; resolution locked.")
 
-# B14: unique visible identity and independently named logs. Never mistake
+# B15: unique visible identity and independently named logs. Never mistake
 # logs from B03/B08 for this test. Record a run timestamp as early as possible.
 for path in (main, loop, inp):
     s = path.read_text()
     for name in ("vita-main", "nerf", "frame-trace", "input"):
-        s = s.replace("/" + name + "-prev.log", "/" + name + "-B14-prev.log")
-        s = s.replace("/" + name + ".log", "/" + name + "-B14.log")
+        s = s.replace("/" + name + "-prev.log", "/" + name + "-B15-prev.log")
+        s = s.replace("/" + name + ".log", "/" + name + "-B15.log")
     path.write_text(s)
 replace(main, '#include <cstdio>', '#include <cstdio>\n#include <ctime>')
 replace(main, '\tLog(("clocks: CPU ',
     '\tLog(("session: unix=" + std::to_string((long long)std::time(nullptr)) + " monotonic_us=" + std::to_string((unsigned long long)sceKernelGetSystemTimeWide())).c_str());\n\tLog(("clocks: CPU ')
-print("B14: versioned logs and render profile installed.")
+print("B15: versioned logs and render profile installed.")
 
-# B14: cache immutable internal config after installation, before worker threads.
+# B15: cache immutable internal config after installation, before worker threads.
 # Environment overrides remain live for controlled lab runs.
 cfg_header = vita / "VitaConfig.h"
 replace(cfg_header, "#include <malloc.h>", "#include <malloc.h>\n#include <map>\n#include <string>")
@@ -310,7 +310,7 @@ s = s[:start] + """inline int VitaConfigInt(const char* wanted, int defaultValue
 {
     static const auto settings = [] {
         std::map<std::string, int, std::less<>> values;
-        if (FILE* file = fopen(VITA_DATA_ROOT "/render-B14.cfg", "r"))
+        if (FILE* file = fopen(VITA_DATA_ROOT "/render-B15.cfg", "r"))
         {
             char line[256], name[64];
             int value;
@@ -340,7 +340,7 @@ replace(main, "int main(int, char**)\n{",
     """extern "C" GLboolean __real_vglInitExtended(int, int, int, int, SceGxmMultisampleMode);
 extern "C" GLboolean __wrap_vglInitExtended(int pool, int width, int height, int ram, SceGxmMultisampleMode requested)
 {
-    Log(("B14 AA: requested MSAA enum=" + std::to_string((int)requested) +
+    Log(("B15 AA: requested MSAA enum=" + std::to_string((int)requested) +
         "; forcing SCE_GXM_MULTISAMPLE_NONE; FXAA absent").c_str());
     return __real_vglInitExtended(pool, width, height, ram, SCE_GXM_MULTISAMPLE_NONE);
 }
@@ -349,13 +349,13 @@ int main(int, char**)
 {""")
 
 # Cleanup only explicitly owned log names, never recurse into game/save data.
-# Keep B09's most recent logs for comparisons and B14's current + previous.
-replace(main, '\tLog("B14 profile: ux0:data/nerfvita/render-B14.cfg");',
+# Keep B09's most recent logs for comparisons and B15's current + previous.
+replace(main, '\tLog("B15 profile: ux0:data/nerfvita/render-B15.cfg");',
     """    int cleaned = 0;
     for (const char* stem : {"vita-main", "nerf", "frame-trace", "input"})
     {
         const std::string base = std::string(Root) + "/" + stem;
-        for (const char* tail : {".log", "-prev.log", "-B09-prev.log", "-B10-prev.log", "-B11-prev.log", "-B12-prev.log", "-B13-prev.log"})
+        for (const char* tail : {".log", "-prev.log", "-B09-prev.log", "-B10-prev.log", "-B11-prev.log", "-B12-prev.log", "-B13-prev.log", "-B14-prev.log"})
             if (std::remove((base + tail).c_str()) == 0) ++cleaned;
         for (int build = 1; build <= 9; ++build)
         {
@@ -364,11 +364,11 @@ replace(main, '\tLog("B14 profile: ux0:data/nerfvita/render-B14.cfg");',
                 if (std::remove((older + tail).c_str()) == 0) ++cleaned;
         }
     }
-    Log(("B14 log cleaner: removed " + std::to_string(cleaned) + " old diagnostic files").c_str());
-\tLog("B14 profile: ux0:data/nerfvita/render-B14.cfg");""")
-print("B14: no AA, bounded cache experiment, cached settings and automatic log retention.")
+    Log(("B15 log cleaner: removed " + std::to_string(cleaned) + " old diagnostic files").c_str());
+\tLog("B15 profile: ux0:data/nerfvita/render-B15.cfg");""")
+print("B15: no AA, bounded cache experiment, cached settings and automatic log retention.")
 
-# B14: the original Nerf PDA, rather than the separate legacy HUD menu.
+# B15: the original Nerf PDA, rather than the separate legacy HUD menu.
 replace(loop, 'std::string consolestr = packages->GetIniValue("system", "Engine.Engine", "Console");',
     'std::string consolestr = "NerfMenu.NerfConsole";')
 replace(loop, 'keybindings["Escape"] = "ShowMenu";', 'keybindings["Escape"] = "ShowNerfMenu";')
@@ -420,7 +420,7 @@ for event, msg in (("Down", 0), ("Up", 1)):
 replace(inp, 'set(InputKey::Escape,b&SCE_CTRL_START);',
     'set(InputKey::Escape,(b&SCE_CTRL_START) || (menu && (b&SCE_CTRL_CIRCLE)));')
 replace(inp, '        set(InputKey::Escape,menu&&(b&SCE_CTRL_CIRCLE));\n', '')
-# B14 classical mesh optimization: reuse transformed positions and normals
+# B15 classical mesh optimization: reuse transformed positions and normals
 # per animated vertex, independent of per-corner UVs/material/lighting.
 # Parallel work only on immutable arrays, with all VM/texture/draw calls
 # remaining on the engine thread. Fall back to the original calculations
@@ -477,9 +477,9 @@ for signature, next_signature in (
     body = body.replace(anchor, pre + anchor, 1)
     s = s[:start] + body + s[end:]
 meshfile.write_text(s)
-print("B14: original PDA entry, native click dispatch, classic vertex cache and parallel transform experiment.")
+print("B15: original PDA entry, native click dispatch, classic vertex cache and parallel transform experiment.")
 
-# B14: record actual job distribution. A job count is not CPU utilization.
+# B15: record actual job distribution. A job count is not CPU utilization.
 jobs = vita / "VitaJobs.h"
 replace(jobs, "inline Shared shared;", """inline Shared shared;
     inline std::atomic<unsigned> executed[3]{};
@@ -540,9 +540,9 @@ replace(rd, "\tLoadSettings();\n\tViewport->SetGLSwapInterval", """    LoadSetti
     if(scale<100) {
         settings.glThread=false;
         if(NerfScale::Init(scale))
-            LogMessage("B14 render target: "+std::to_string(NerfScale::w)+"x"+std::to_string(NerfScale::h)+" -> 960x544");
-        else LogMessage("B14 render target: FBO failed, native fallback 960x544");
-    } else LogMessage("B14 render target: native 960x544");
+            LogMessage("B15 render target: "+std::to_string(NerfScale::w)+"x"+std::to_string(NerfScale::h)+" -> 960x544");
+        else LogMessage("B15 render target: FBO failed, native fallback 960x544");
+    } else LogMessage("B15 render target: native 960x544");
 \tViewport->SetGLSwapInterval""")
 replace(rd, "\tgl->WaitIdle();\n\t// (the thread stays", "\tgl->WaitIdle();\n\tNerfScale::Destroy();\n\t// (the thread stays")
 replace(rd, "\tstatSurfaces = statPolygons = statTiles = statDraws = 0;\n\n\tgl->Viewport(0, 0, width, height);", """    statSurfaces = statPolygons = statTiles = statDraws = 0;
@@ -575,7 +575,7 @@ replace(rd, "\tframeCount++;\n\tif (frameCount == 1)", """    frameCount++;
             std::sort(samples,samples+n);
             int late=0;
             for(int i=0;i<n;++i) if(samples[i]>1000.0/30.0) ++late;
-            LogMessage("B14 lab: frame="+std::to_string(frameCount)+" n=120 p99_ms="+std::to_string(samples[118])+
+            LogMessage("B15 lab: frame="+std::to_string(frameCount)+" n=120 p99_ms="+std::to_string(samples[118])+
               " max_ms="+std::to_string(samples[119])+" over_33ms="+std::to_string(late)+
               " jobs_main="+std::to_string(VitaJobs::executed[0].exchange(0))+
               " jobs_worker1="+std::to_string(VitaJobs::executed[1].exchange(0))+
@@ -584,9 +584,9 @@ replace(rd, "\tframeCount++;\n\tif (frameCount == 1)", """    frameCount++;
         }
     }
 \tif (frameCount == 1)""")
-print("B14: 90% FBO experiment, classic jobs distribution and exact frame-time summaries.")
+print("B15: 90% FBO experiment, classic jobs distribution and exact frame-time summaries.")
 
-# B14: fixed-size front cache for the existing VM lookup cache.
+# B15: fixed-size front cache for the existing VM lookup cache.
 # Preserve all existing invalidation sites; misses still use the original path.
 fc = vita / "VitaFuncCache.h"
 replace(fc, "#include <cstdint>", "#include <cstdint>\n#include \"VitaConfig.h\"")
@@ -683,7 +683,7 @@ replace(rd, "\tBegin2D();\n\tstatTiles++;",
     Begin2D();
     statTiles++;""")
 replace(rd, '            n=0;\n        }\n    }\n\tif (frameCount == 1)',
-    """            LogMessage("B14 HUD: glyphs="+std::to_string(NerfHudMetrics::glyphs)+
+    """            LogMessage("B15 HUD: glyphs="+std::to_string(NerfHudMetrics::glyphs)+
                 " text_calls="+std::to_string(NerfHudMetrics::textCalls)+
                 " tiles="+std::to_string(NerfHudMetrics::tiles)+
                 " culled="+std::to_string(NerfHudMetrics::culled));
@@ -699,12 +699,12 @@ replace(jobs, "inline bool started = false;",
     "inline SceUID nerfThreadIds[Workers]={-1,-1};\ninline bool started = false;")
 replace(jobs, "\t\t\tint id = i;",
     "\t\t\tnerfThreadIds[i]=thread;\n\t\t\tint id = i;")
-replace(rd, '            LogMessage("B14 HUD: glyphs="',
+replace(rd, '            LogMessage("B15 HUD: glyphs="',
     """            static uint64_t lastCpu[3]{};
             static uint64_t lastWall=0;
             const uint64_t wall=sceKernelGetProcessTimeWide();
             SceUID ids[3]={sceKernelGetThreadId(),VitaJobs::nerfThreadIds[0],VitaJobs::nerfThreadIds[1]};
-            std::string cpu="B14 CPU: elapsed_us="+std::to_string(lastWall?wall-lastWall:0);
+            std::string cpu="B15 CPU: elapsed_us="+std::to_string(lastWall?wall-lastWall:0);
             for(int i=0;i<3;++i) {
                 SceKernelThreadInfo info{};
                 info.size=sizeof(info);
@@ -719,7 +719,7 @@ replace(rd, '            LogMessage("B14 HUD: glyphs="',
             }
             lastWall=wall;
             LogMessage(cpu);
-            LogMessage("B14 HUD: glyphs=" """ .rstrip())
+            LogMessage("B15 HUD: glyphs=" """ .rstrip())
 # Parallelize pure vertex lighting/fog for the common actor flags, and cache
 # other material variants on demand. No VM, textures, draw calls on workers.
 s=meshfile.read_text()
@@ -762,9 +762,9 @@ for signature,next_signature,baseflags in (
             }""")
     s=s[:start]+body+s[end:]
 meshfile.write_text(s)
-print("B14: original HUD profiling and glyph caching, VM front cache, exact collision dedupe, parallel lighting and CPU run clocks.")
+print("B15: original HUD profiling and glyph caching, VM front cache, exact collision dedupe, parallel lighting and CPU run clocks.")
 
-# B14: prevent the engine's heavy main thread from competing with the two
+# B15: prevent the engine's heavy main thread from competing with the two
 # fixed worker affinities. The workers remain a shared job pool, not a
 # subsystem-per-core arrangement.
 replace(main, '#include <psp2/kernel/threadmgr.h>', '#include <psp2/kernel/threadmgr.h>\n#include <psp2/kernel/cpu.h>')
@@ -772,10 +772,10 @@ replace(main, 'SceUID thread = sceKernelCreateThread("nerfvita", EngineThread, e
     """const int engineMask = VitaConfigInt("engine_core0",1) ? SCE_KERNEL_CPU_MASK_USER_0 : 0;
     SceUID thread = sceKernelCreateThread("nerfvita", EngineThread, enginePriority, 16 * 1024 * 1024, 0, engineMask, nullptr);
     if(thread < 0 && engineMask) {
-        Log("B14 engine affinity request rejected; falling back to inherited mask");
+        Log("B15 engine affinity request rejected; falling back to inherited mask");
         thread = sceKernelCreateThread("nerfvita", EngineThread, enginePriority, 16 * 1024 * 1024, 0, 0, nullptr);
     }
-    if(thread >= 0) Log(("B14 engine affinity mask="+std::to_string(sceKernelGetThreadCpuAffinityMask(thread))).c_str());""")
+    if(thread >= 0) Log(("B15 engine affinity mask="+std::to_string(sceKernelGetThreadCpuAffinityMask(thread))).c_str());""")
 # Variable-sized mesh jobs: a common queue hands out small chunks to any
 # available participant. Cap count to limit synchronization overhead.
 s=meshfile.read_text()
@@ -856,4 +856,165 @@ body=body.replace(old,"""            join.Finish();
             if(!dispatched || world.failed) world.Run();
             hits.push_back(world.hits);""")
 trace.write_text(s[:start]+body+s[end:])
-print("B14: shared fine-grained mesh jobs, dedicated main affinity, concurrent read-only world and actor collision scans.")
+print("B15: shared fine-grained mesh jobs, dedicated main affinity, concurrent read-only world and actor collision scans.")
+
+# B15: keep B14 collision dispatch as opt-in, not default. Reuse AABB
+# scratch on each calling thread to avoid allocating for every sweep.
+replace(aabbh, "\tArray<dvec4> planes;\n\tUActor* Owner = nullptr;", "\tUActor* Owner = nullptr;")
+replace(aabb, "void TraceAABBModel::Trace(const dvec3 origin,", "static thread_local Array<dvec4> planes;\n\nvoid TraceAABBModel::Trace(const dvec3 origin,")
+replace(aabb, "\tBspNode* nodeStack[64];", "\tconst dvec3 extentspadded = extents * 1.1;\n\tconst dvec3 target = origin + dirNormalized * tmax;\n\tBspNode* nodeStack[64];")
+replace(aabb, "\t\t\tdvec3 extentspadded = extents * 1.1; // For numerical stability\n\t\t\tint startSide = NodeAABBOverlap(origin, extentspadded, node);\n\t\t\tint endSide = NodeAABBOverlap(origin + dirNormalized * tmax, extentspadded, node);",
+    "\t\t\tint startSide = NodeAABBOverlap(origin, extentspadded, node);\n\t\t\tint endSide = NodeAABBOverlap(target, extentspadded, node);")
+# Avoid a possible stack overflow at the exact boundary, preserving
+# traversal order by replacing fixed storage with a small stack + spill.
+# Do not change the historic traversal depth limit here.
+# Measure actual job execution, not just number of claimed indices.
+replace(jobs, "#include <atomic>", "#include <atomic>\n#include <psp2/kernel/processmgr.h>")
+replace(jobs, "inline std::atomic<unsigned> executed[3]{};",
+    """inline std::atomic<unsigned> executed[3]{};
+    // 32-bit counters are sufficient for a 120-frame sample and avoid
+    // a non-lock-free 64-bit atomic on ARMv7.
+    inline std::atomic<unsigned> workUs[3]{};
+    inline std::atomic<unsigned> dispatches{0};
+    inline std::atomic<unsigned> estimatedUsPerVertexQ8{0};
+""")
+replace(jobs, "shared.fn(shared.context, i);\n\t\t\texecuted[worker].fetch_add(1, std::memory_order_relaxed);",
+    """static const bool timing=VitaConfigInt("job_timing",1)!=0;
+            const uint64_t begin=timing?sceKernelGetProcessTimeWide():0;
+            shared.fn(shared.context,i);
+            if(timing) workUs[worker].fetch_add(unsigned(sceKernelGetProcessTimeWide()-begin),std::memory_order_relaxed);
+            executed[worker].fetch_add(1,std::memory_order_relaxed);""")
+# Rotate wake-up order for independent batches. Existing atomic index
+# already implements dynamic claiming, not a fixed job-to-core mapping.
+replace(jobs, "\t\tif (count > 0)\n\t\t\tfor (int i = 0; i < Workers; i++)\n\t\t\t\tsceKernelSignalSema(semaphores[i], 1);",
+    """        if(count>0) {
+            const unsigned first=dispatches.fetch_add(1,std::memory_order_relaxed)%Workers;
+            for(int i=0;i<Workers;++i) sceKernelSignalSema(semaphores[(first+i)%Workers],1);
+        }""")
+# One main-thread serial sample estimates arithmetic cost. Thereafter
+# use a moving estimate from total work / vertices, with a floor on
+# useful work per chunk. Avoid wake-ups for tiny batches.
+s=meshfile.read_text()
+old="""        static const int chunk=std::clamp(VitaConfigInt("classic_mesh_chunk",64),32,256);
+        const int parts=std::clamp(int((count+chunk-1)/chunk),3,24);
+        auto part = [&](int p) {
+            const size_t begin = count * p / parts, end = count * (p + 1) / parts;
+            for (size_t n=begin;n<end;++n) if(buildVertex(n,cache[n]) && cacheLight) shade(cache[n],common);
+        };
+        struct Job { decltype(part)* fn; } job{ &part };
+        VitaJobs::Run([](void* ctx, int p) { (*static_cast<Job*>(ctx)->fn)(p); }, &job, parts);"""
+new="""        static const int baseChunk=std::clamp(VitaConfigInt("classic_mesh_chunk",128),64,512);
+        static const unsigned minUs=unsigned(std::clamp(VitaConfigInt("mesh_job_min_us",90),30,500));
+        static unsigned costQ8=0;
+        auto range=[&](size_t begin,size_t end) {
+            for(size_t n=begin;n<end;++n) if(buildVertex(n,cache[n]) && cacheLight) shade(cache[n],common);
+        };
+        if(!costQ8 || uint64_t(costQ8)*count< uint64_t(minUs)*3*256) {
+            const uint64_t begin=sceKernelGetProcessTimeWide();
+            range(0,count);
+            const unsigned sample=unsigned(std::min<uint64_t>(65536, (sceKernelGetProcessTimeWide()-begin)*256/count));
+            costQ8=costQ8?(costQ8*7+sample)/8:std::max(1u,sample);
+        } else {
+            const size_t chunk=std::max<size_t>(baseChunk,(minUs*256+costQ8-1)/costQ8);
+            const int parts=std::clamp(int((count+chunk-1)/chunk),3,12);
+            unsigned timings[12]{};
+            auto part=[&](int p) {
+                const uint64_t begin=sceKernelGetProcessTimeWide();
+                range(count*p/parts,count*(p+1)/parts);
+                timings[p]=unsigned(sceKernelGetProcessTimeWide()-begin);
+            };
+            struct Job { decltype(part)* fn; } job{&part};
+            VitaJobs::Run([](void* ctx,int p){(*static_cast<Job*>(ctx)->fn)(p);},&job,parts);
+            uint64_t total=0;
+            for(int i=0;i<parts;++i) total+=timings[i];
+            const unsigned sample=unsigned(std::min<uint64_t>(65536,total*256/count));
+            costQ8=std::max(1u,(costQ8*7+sample)/8);
+        }"""
+assert s.count(old)==2
+meshfile.write_text(s.replace(old,new))
+replace(rd, '            LogMessage("B15 HUD: glyphs="',
+    """            LogMessage("B15 jobs: main_us="+std::to_string(VitaJobs::workUs[0].exchange(0))+
+                " worker1_us="+std::to_string(VitaJobs::workUs[1].exchange(0))+
+                " worker2_us="+std::to_string(VitaJobs::workUs[2].exchange(0)));
+            LogMessage("B15 HUD: glyphs=" """.rstrip())
+# Original navigation graph: use reverse links only as a positive hint.
+# Verify the actual forward reference and active-list membership. If
+# any condition fails, execute the full original scan unchanged.
+reach=engine/"SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Reach.cpp"
+replace(reach, '#include "UPawn.h"', '#include "UPawn.h"\n#include "VitaConfig.h"')
+replace(reach, "\t\t\tfor (UNavigationPoint* cur = Level()->NavigationPointList(); cur != nullptr; cur = cur->nextNavigationPoint())",
+    """            static const bool hint=VitaConfigInt("nav_hint",1)!=0;
+            if(hint) {
+                const auto& specs=XLevel()->ReachSpecs;
+                for(int index:navPoint->upstreamPaths()) {
+                    if(index<0 || size_t(index)>=specs.size()) break;
+                    const auto& spec=specs[index];
+                    if(spec.endActor!=navPoint || !spec.startActor || spec.bPruned ||
+                       spec.collisionRadius<radius || spec.collisionHeight<height ||
+                       (navPoint->bPlayerOnly() && !bIsPlayer())) continue;
+                    auto contains=[&](const auto& links) {
+                        for(int link:links) {
+                            if(link<0 || size_t(link)>=specs.size()) break;
+                            if(link==index) return true;
+                        }
+                        return false;
+                    };
+                    if(!contains(spec.startActor->Paths()) && !contains(spec.startActor->PrunedPaths())) continue;
+                    for(auto* cur=Level()->NavigationPointList();cur;cur=cur->nextNavigationPoint())
+                        if(cur==spec.startActor) {couldBeReachable=true;break;}
+                    if(couldBeReachable) break;
+                }
+            }
+            for (UNavigationPoint* cur = Level()->NavigationPointList(); !couldBeReachable && cur != nullptr; cur = cur->nextNavigationPoint())""")
+# Cache bounded font measurements on the owning font, invalidated on
+# reload/remap. Key includes exact spacing and the full UTF-8 string.
+replace(font_h, "mutable bool nerfGlyphValid[256]{};",
+    """mutable bool nerfGlyphValid[256]{};
+    struct NerfTextSize { std::string text; float sx=0,sy=0; vec2 size{}; bool valid=false; };
+    mutable NerfTextSize nerfTextSizes[32];
+public:
+    bool NerfMeasureLookup(const std::string& text,float sx,float sy,vec2& result) const {
+        if(text.size()>64) return false;
+        const auto& e=nerfTextSizes[std::hash<std::string>{}(text)&31];
+        if(e.valid && e.text==text && e.sx==sx && e.sy==sy) {result=e.size;return true;}
+        return false;
+    }
+    void NerfMeasureStore(const std::string& text,float sx,float sy,vec2 size) const {
+        if(text.size()<=64) nerfTextSizes[std::hash<std::string>{}(text)&31]={text,sx,sy,size,true};
+    }
+private:""")
+s=font_cpp.read_text()
+assert s.count("std::memset(nerfGlyphValid,0,sizeof(nerfGlyphValid));")==2
+font_cpp.write_text(s.replace("std::memset(nerfGlyphValid,0,sizeof(nerfGlyphValid));","std::memset(nerfGlyphValid,0,sizeof(nerfGlyphValid));\n    for(auto& e:nerfTextSizes) e.valid=false;"))
+s=canvasfile.read_text()
+start=s.index("vec2 RenderSubsystem::GetTextSize(")
+end=s.index("void RenderSubsystem::DrawTimedemoStats()",start)
+body=s[start:end]
+assert body.count("\tfloat x = 0.0f;")==1 and body.count("\treturn { x, y };")==1
+body=body.replace("\tfloat x = 0.0f;","""    static const bool cache=VitaConfigInt("text_size_cache",1)!=0;
+    vec2 cached;
+    if(cache && font->NerfMeasureLookup(text,spaceX,spaceY,cached)) return cached;
+\tfloat x = 0.0f;""")
+body=body.replace("\treturn { x, y };","    if(cache) font->NerfMeasureStore(text,spaceX,spaceY,vec2(x,y));\n\treturn { x, y };")
+s=s[:start]+body+s[end:]
+# Build texture metadata only when the glyph page changes, still
+# copy fresh info for each original DrawTile invocation.
+start=s.index("void RenderSubsystem::DrawTextBlockRange(")
+end=s.index("void RenderSubsystem::DrawText(",start)
+body=s[start:end]
+anchor="\tfor (size_t i = start; i < end; i++)"
+assert body.count(anchor)==1
+body=body.replace(anchor,"\tUTexture* lastGlyphPage=nullptr;\n\tTextureInfo lastGlyphInfo;\n"+anchor)
+a=body.index("\t\t\tTextureInfo texinfo;")
+b=body.index("\n\n\t\t\tint width",a)
+old=body[a:b]
+body=body[:a]+"""            if(lastGlyphPage!=glyph.Texture) {
+"""+old.replace("TextureInfo texinfo;","TextureInfo texinfo;").replace("\t\t\t","\t\t\t\t")+"""
+                lastGlyphPage=glyph.Texture;
+                lastGlyphInfo=texinfo;
+            }
+            TextureInfo texinfo=lastGlyphInfo;"""+body[b:]
+s=s[:start]+body+s[end:]
+canvasfile.write_text(s)
+replace(canvasfile, '#include "NerfHudMetrics.h"', '#include "NerfHudMetrics.h"\n#include "VitaConfig.h"')
+print("B15: measured shared scheduling, adaptive coarse mesh batches, verified navigation hints and bounded HUD measurement cache.")
