@@ -1,4 +1,4 @@
-"""Prepare Nerf B08 from pinned Flipendo and SurrealEngine revisions."""
+"""Prepare Nerf B09 from pinned Flipendo and SurrealEngine revisions."""
 from pathlib import Path
 import sys
 import zipfile
@@ -17,9 +17,9 @@ def replace(path, old, new):
 cmake = vita / "CMakeLists.txt"
 for old, new in [
     ("set(VITA_APP_TARGET  flipendo)", "set(VITA_APP_TARGET  nerfvita)"),
-    ('"Harry Potter Flipendo"', '"Nerf Arena Blast Vita"'),
+    ('"Harry Potter Flipendo"', '"Nerf Arena Blast B09"'),
     ('"FLPD00001"', '"NERF00001"'),
-    ('"00.03"', '"00.08"'),
+    ('"00.03"', '"00.09"'),
     ('"ux0:data/flipendo"', '"ux0:data/nerfvita"'),
     ('"hp1"', '"game"'),
     ('"System/HP.exe"', '"System/Nerf.exe"'),
@@ -54,7 +54,7 @@ replace(main, 'std::remove(VITA_DATA_ROOT "/vita-main.log");', 'std::remove(VITA
 replace(main, 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE))\n\t\tLog', 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE) && !FolderExists(gameFolder + "/System/nerf.exe"))\n\t\tLog')
 s = main.read_text()
 s = re.sub(r"#ifndef VITA_HP2\n\t// The save slot page.*?\n#endif", "", s, count=1, flags=re.S)
-s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B08: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
+s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B09: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
 s = s.replace('sceKernelCreateThread("flipendo"', 'sceKernelCreateThread("nerfvita"')
 # Return nonzero when the engine fails rather than reporting normal termination.
 s = s.replace('sceKernelExitProcess(0);\n\treturn 0;', 'sceKernelExitProcess(status);\n\treturn status;')
@@ -78,24 +78,31 @@ config = (
     "aim_assist=15\n"
 )
 (vita / "render.cfg").write_text(config)
-# Install the diagnostic defaults once, preserving the previous configuration.
-# An existing marker means the user is free to tune settings without reset.
+# B09 uses a version-specific config, installed BEFORE any reader runs.
+# Old render.cfg and every save remain untouched.
 replace(main, "\tInstallBundledFiles();",
-    '\tif (!FolderExists(std::string(Root) + "/b07-config-installed"))\n'
-    '\t{\n'
-    '\t\tconst std::string current = std::string(Root) + "/render.cfg";\n'
-    '\t\tconst std::string backup = std::string(Root) + "/render-b04.cfg";\n'
-    '\t\tif (FolderExists(current) && !FolderExists(backup)) CopyFile(current, backup);\n'
-    '\t\tif (CopyFile("app0:data/render.cfg", current))\n'
-    '\t\t{\n'
-    '\t\t\tFILE* marker = fopen((std::string(Root) + "/b02-config-installed").c_str(), "w");\n'
-    '\t\t\tif (marker) fclose(marker);\n'
-    '\t\t\tLog("B07 performance render.cfg installed");\n'
+    '\tconst std::string current = std::string(Root) + "/render-B09.cfg";\n'
+    '\tif (!FolderExists(current)) {\n'
+    '\t\tconst std::string tmp = current + ".new";\n'
+    '\t\tif (!CopyFile("app0:data/render.cfg", tmp) || sceIoRename(tmp.c_str(), current.c_str()) < 0) {\n'
+    '\t\t\tstd::remove(tmp.c_str());\n'
+    '\t\t\tLog("B09 ERROR: could not install versioned render profile");\n'
+    '\t\t\treturn 1;\n'
     '\t\t}\n'
     '\t}\n'
+    '\tLog("B09 profile: ux0:data/nerfvita/render-B09.cfg");\n'
+    '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 3), 2, 3));\n'
     '\tstd::remove(VITA_DATA_ROOT "/frame-trace-prev.log");\n'
     '\tstd::rename(VITA_DATA_ROOT "/frame-trace.log", VITA_DATA_ROOT "/frame-trace-prev.log");\n'
     '\tInstallBundledFiles();')
+# Remove the early display-buffer config read; the replacement above runs it
+# once the correct profile is available.
+s = main.read_text()
+early = '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 3), 2, 3));'
+assert s.count(early) == 2
+main.write_text(s.replace(early, "", 1))
+for config_reader in (vita / "VitaConfig.h", vita / "VitaRenderDevice.cpp"):
+    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B09.cfg"')
 # Disable MSAA for this diagnostic build only. Restore after baseline validation.
 window = engine / "SurrealWidgets/src/window/sdl2/sdl2_display_window.cpp"
 replace(window, "m_GLContext = SDL_GL_CreateContext(Handle.window);",
@@ -278,3 +285,16 @@ replace(loop, 'window->SetResolution(args[1]);', 'return {}; // Vita panel resol
 replace(loop, 'else if (command == "togglefullscreen")\n\t{',
     'else if (command == "togglefullscreen")\n\t{\n\t\treturn {}; // Vita always uses fullscreen')
 print("B08: original Nerf PDA adapted to Vita controls; resolution locked.")
+
+# B09: unique visible identity and independently named logs. Never mistake
+# logs from B03/B08 for this test. Record a run timestamp as early as possible.
+for path in (main, loop, inp):
+    s = path.read_text()
+    for name in ("vita-main", "nerf", "frame-trace", "input"):
+        s = s.replace("/" + name + "-prev.log", "/" + name + "-B09-prev.log")
+        s = s.replace("/" + name + ".log", "/" + name + "-B09.log")
+    path.write_text(s)
+replace(main, '#include <cstdio>', '#include <cstdio>\n#include <ctime>')
+replace(main, '\tLog(("clocks: CPU ',
+    '\tLog(("session: unix=" + std::to_string((long long)std::time(nullptr)) + " monotonic_us=" + std::to_string((unsigned long long)sceKernelGetSystemTimeWide())).c_str());\n\tLog(("clocks: CPU ')
+print("B09: versioned logs and render profile installed.")
