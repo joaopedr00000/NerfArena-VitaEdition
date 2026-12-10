@@ -16,8 +16,8 @@ p.add_argument("--game",type=Path,required=True,help="Original PC installation d
 p.add_argument("--vpk",type=Path,required=True)
 p.add_argument("--out",type=Path,required=True,help="New, empty test directory")
 p.add_argument("--backend",choices=("Vulkan","OpenGL"),default="OpenGL")
-p.add_argument("--build",default="B15")
-p.add_argument("--profile",choices=("native","scaled","serial","threaded","diagnostic","lighting-off","cache-off","collision-serial","affinity-auto","collision-parallel","affinity-fixed","nav-original","text-original"),default="native")
+p.add_argument("--build",default="B16")
+p.add_argument("--profile",choices=("native","scaled","serial","threaded","diagnostic","lighting-off","cache-off","collision-serial","affinity-auto","collision-parallel","affinity-fixed","nav-original","text-original","gpu-original","gpu-088"),default="native")
 p.add_argument("--seconds",type=int,default=120)
 p.add_argument("--level",default="PM-Amateur")
 a=p.parse_args()
@@ -68,6 +68,8 @@ if a.profile=="collision-parallel": profile["collision_parallel"]=1
 if a.profile=="affinity-fixed": profile["engine_core0"]=1
 if a.profile=="nav-original": profile["nav_hint"]=0
 if a.profile=="text-original": profile["text_size_cache"]=0
+if a.profile=="gpu-original": profile["gpu_classic_mesh"]=0
+if a.profile=="gpu-088": profile["render_scale"]=88
 cfg_lines={line.split("=",1)[0]:line.split("=",1)[1] for line in settings.splitlines() if "=" in line and not line.startswith("#")}
 cfg_lines.update({k:str(v) for k,v in profile.items()})
 (data/f"render-{a.build}.cfg").write_text("".join(f"{k}={v}\n" for k,v in cfg_lines.items()))
