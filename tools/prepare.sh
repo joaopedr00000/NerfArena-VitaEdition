@@ -26,17 +26,20 @@ git -C vita clean -fd
 bash tools/apply_patches.sh
 cd vita
 bash apply_fixes.sh "$WORK/flipendo/src/engine" | tee "$ROOT/work/patches.log"
-# These optional HP-specific optimizations fail against the pinned Flipendo
-# revision. Keep the original HP implementation; it is not used by Nerf.
-# Any other mismatch (including core engine changes) still stops the build.
-if grep '^\[FAIL\]' "$ROOT/work/patches.log" | grep -Ev '^\[FAIL\] (\.\./\.\./knowwonder/Anim/KWSkeletal\.cpp|\.\./\.\./knowwonder/KWLevelCheck\.cpp|\.\./\.\./hp1/mods/HP1Mods\.cpp): pattern not found, nothing changed
+# Only known optional Harry Potter patch misses are tolerated.
+python3 - "$ROOT/work/patches.log" <<'PY'
+import sys
+from pathlib import Path
+allowed = {
+    "../../knowwonder/Anim/KWSkeletal.cpp",
+    "../../knowwonder/KWLevelCheck.cpp",
+    "../../hp1/mods/HP1Mods.cpp",
+}
+for line in Path(sys.argv[1]).read_text().splitlines():
+    if not line.startswith("[FAIL]"):
+        continue
+    if line not in {f"[FAIL] {p}: pattern not found, nothing changed" for p in allowed}:
+        raise SystemExit("Unexpected patch failure: " + line)
+    print("Optional HP-only mismatch:", line)
+PY
 python3 "$ROOT/tools/adapt.py" "$WORK/flipendo"
-# No commercial game data or Harry Potter artwork is packaged.
-# Keep original source dependencies for reproducibility, including licenses.
-; then
-  echo "Unexpected patch mismatch; refusing to compile an incomplete engine."
-  exit 1
-fi
-python3 "$ROOT/tools/adapt.py" "$WORK/flipendo"
-# No commercial game data or Harry Potter artwork is packaged.
-# Keep original source dependencies for reproducibility, including licenses.
