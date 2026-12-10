@@ -952,7 +952,7 @@ replace(reach, "\t\t\tfor (UNavigationPoint* cur = Level()->NavigationPointList(
                     if(spec.endActor!=navPoint || !spec.startActor || spec.bPruned ||
                        spec.collisionRadius<radius || spec.collisionHeight<height ||
                        (navPoint->bPlayerOnly() && !bIsPlayer())) continue;
-                    auto contains=[&](const auto& links) {
+                    auto contains=[&](auto links) {
                         for(int link:links) {
                             if(link<0 || size_t(link)>=specs.size()) break;
                             if(link==index) return true;
