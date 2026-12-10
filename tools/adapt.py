@@ -1,4 +1,4 @@
-"""Prepare Nerf B10 from pinned Flipendo and SurrealEngine revisions."""
+"""Prepare Nerf B11 from pinned Flipendo and SurrealEngine revisions."""
 from pathlib import Path
 import sys
 import zipfile
@@ -17,9 +17,9 @@ def replace(path, old, new):
 cmake = vita / "CMakeLists.txt"
 for old, new in [
     ("set(VITA_APP_TARGET  flipendo)", "set(VITA_APP_TARGET  nerfvita)"),
-    ('"Harry Potter Flipendo"', '"Nerf Arena Blast B10"'),
+    ('"Harry Potter Flipendo"', '"Nerf Arena Blast B11"'),
     ('"FLPD00001"', '"NERF00001"'),
-    ('"00.03"', '"00.10"'),
+    ('"00.03"', '"00.11"'),
     ('"ux0:data/flipendo"', '"ux0:data/nerfvita"'),
     ('"hp1"', '"game"'),
     ('"System/HP.exe"', '"System/Nerf.exe"'),
@@ -54,7 +54,7 @@ replace(main, 'std::remove(VITA_DATA_ROOT "/vita-main.log");', 'std::remove(VITA
 replace(main, 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE))\n\t\tLog', 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE) && !FolderExists(gameFolder + "/System/nerf.exe"))\n\t\tLog')
 s = main.read_text()
 s = re.sub(r"#ifndef VITA_HP2\n\t// The save slot page.*?\n#endif", "", s, count=1, flags=re.S)
-s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B10: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
+s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B11: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
 s = s.replace('sceKernelCreateThread("flipendo"', 'sceKernelCreateThread("nerfvita"')
 # Return nonzero when the engine fails rather than reporting normal termination.
 s = s.replace('sceKernelExitProcess(0);\n\treturn 0;', 'sceKernelExitProcess(status);\n\treturn status;')
@@ -74,23 +74,23 @@ config = (
     "atlas_direct=1\natlas_pages=2\ntexture_budget_mb=24\n"
     "mesh_fast=1\ntrace_cache=1\nmover_trace=1\nbspinfo_cache=1\n"
     "lightmap_skip=1\nlightmap_incremental=1\ndynamic_light_list=1\n"
-    "section_timers=0\nprobes=0\ndisplay_buffers=2\nclipper_scale=35\n"
-    "aim_assist=15\n"
+    "section_timers=0\nprobes=0\ndisplay_buffers=2\nclipper_scale=25\n"
+    "aim_assist=15\nclassic_mesh_cache=1\nclassic_mesh_parallel_min=384\n"
 )
 (vita / "render.cfg").write_text(config)
-# B10 uses a version-specific config, installed BEFORE any reader runs.
+# B11 uses a version-specific config, installed BEFORE any reader runs.
 # Old render.cfg and every save remain untouched.
 replace(main, "\tInstallBundledFiles();",
-    '\tconst std::string current = std::string(Root) + "/render-B10.cfg";\n'
+    '\tconst std::string current = std::string(Root) + "/render-B11.cfg";\n'
     '\tif (!FolderExists(current)) {\n'
     '\t\tconst std::string tmp = current + ".new";\n'
     '\t\tif (!CopyFile("app0:data/render.cfg", tmp) || sceIoRename(tmp.c_str(), current.c_str()) < 0) {\n'
     '\t\t\tstd::remove(tmp.c_str());\n'
-    '\t\t\tLog("B10 ERROR: could not install versioned render profile");\n'
+    '\t\t\tLog("B11 ERROR: could not install versioned render profile");\n'
     '\t\t\treturn 1;\n'
     '\t\t}\n'
     '\t}\n'
-    '\tLog("B10 profile: ux0:data/nerfvita/render-B10.cfg");\n'
+    '\tLog("B11 profile: ux0:data/nerfvita/render-B11.cfg");\n'
     '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 3), 2, 3));\n'
     '\tstd::remove(VITA_DATA_ROOT "/frame-trace-prev.log");\n'
     '\tstd::rename(VITA_DATA_ROOT "/frame-trace.log", VITA_DATA_ROOT "/frame-trace-prev.log");\n'
@@ -102,7 +102,7 @@ early = '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 
 assert s.count(early) == 2
 main.write_text(s.replace(early, "", 1))
 for config_reader in (vita / "VitaConfig.h", vita / "VitaRenderDevice.cpp"):
-    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B10.cfg"')
+    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B11.cfg"')
 # Disable MSAA for this diagnostic build only. Restore after baseline validation.
 window = engine / "SurrealWidgets/src/window/sdl2/sdl2_display_window.cpp"
 replace(window, "m_GLContext = SDL_GL_CreateContext(Handle.window);",
@@ -275,7 +275,7 @@ menu_header = Path(__file__).resolve().parent / "nerf_vita_menu.h"
 (engine / "SurrealEngine/nerf_vita_menu.h").write_text(menu_header.read_text())
 replace(loop, "Engine* engine = nullptr;", '#include "nerf_vita_menu.h"\n\nEngine* engine = nullptr;')
 replace(loop, "void Engine::TickWindow()\n{",
-    'void Engine::TickWindow()\n{\n\tif (console && console->GetStateName() == "UWindow") NerfVitaMenu::Adapt(console);')
+    'void Engine::TickWindow()\n{\n\tif (console && console->HasProperty("bUWindowActive") && console->GetBool("bUWindowActive")) NerfVitaMenu::Adapt(console);')
 # Lock the viewport to the native Vita panel, independent of existing PC INIs.
 replace(loop, "int width = client->StartupFullscreen ? client->FullscreenViewportX : client->WindowedViewportX;\n\tint height = client->StartupFullscreen ? client->FullscreenViewportY : client->WindowedViewportY;\n\tbool fullscreen = client->StartupFullscreen;",
     "int width = 960;\n\tint height = 544;\n\tbool fullscreen = true;")
@@ -286,20 +286,20 @@ replace(loop, 'else if (command == "togglefullscreen")\n\t{',
     'else if (command == "togglefullscreen")\n\t{\n\t\treturn {}; // Vita always uses fullscreen')
 print("B08: original Nerf PDA adapted to Vita controls; resolution locked.")
 
-# B10: unique visible identity and independently named logs. Never mistake
+# B11: unique visible identity and independently named logs. Never mistake
 # logs from B03/B08 for this test. Record a run timestamp as early as possible.
 for path in (main, loop, inp):
     s = path.read_text()
     for name in ("vita-main", "nerf", "frame-trace", "input"):
-        s = s.replace("/" + name + "-prev.log", "/" + name + "-B10-prev.log")
-        s = s.replace("/" + name + ".log", "/" + name + "-B10.log")
+        s = s.replace("/" + name + "-prev.log", "/" + name + "-B11-prev.log")
+        s = s.replace("/" + name + ".log", "/" + name + "-B11.log")
     path.write_text(s)
 replace(main, '#include <cstdio>', '#include <cstdio>\n#include <ctime>')
 replace(main, '\tLog(("clocks: CPU ',
     '\tLog(("session: unix=" + std::to_string((long long)std::time(nullptr)) + " monotonic_us=" + std::to_string((unsigned long long)sceKernelGetSystemTimeWide())).c_str());\n\tLog(("clocks: CPU ')
-print("B10: versioned logs and render profile installed.")
+print("B11: versioned logs and render profile installed.")
 
-# B10: cache immutable internal config after installation, before worker threads.
+# B11: cache immutable internal config after installation, before worker threads.
 # Environment overrides remain live for controlled lab runs.
 cfg_header = vita / "VitaConfig.h"
 replace(cfg_header, "#include <malloc.h>", "#include <malloc.h>\n#include <map>\n#include <string>")
@@ -310,7 +310,7 @@ s = s[:start] + """inline int VitaConfigInt(const char* wanted, int defaultValue
 {
     static const auto settings = [] {
         std::map<std::string, int, std::less<>> values;
-        if (FILE* file = fopen(VITA_DATA_ROOT "/render-B10.cfg", "r"))
+        if (FILE* file = fopen(VITA_DATA_ROOT "/render-B11.cfg", "r"))
         {
             char line[256], name[64];
             int value;
@@ -340,7 +340,7 @@ replace(main, "int main(int, char**)\n{",
     """extern "C" GLboolean __real_vglInitExtended(int, int, int, int, SceGxmMultisampleMode);
 extern "C" GLboolean __wrap_vglInitExtended(int pool, int width, int height, int ram, SceGxmMultisampleMode requested)
 {
-    Log(("B10 AA: requested MSAA enum=" + std::to_string((int)requested) +
+    Log(("B11 AA: requested MSAA enum=" + std::to_string((int)requested) +
         "; forcing SCE_GXM_MULTISAMPLE_NONE; FXAA absent").c_str());
     return __real_vglInitExtended(pool, width, height, ram, SCE_GXM_MULTISAMPLE_NONE);
 }
@@ -349,21 +349,132 @@ int main(int, char**)
 {""")
 
 # Cleanup only explicitly owned log names, never recurse into game/save data.
-# Keep B09's most recent logs for comparisons and B10's current + previous.
-replace(main, '\tLog("B10 profile: ux0:data/nerfvita/render-B10.cfg");',
+# Keep B09's most recent logs for comparisons and B11's current + previous.
+replace(main, '\tLog("B11 profile: ux0:data/nerfvita/render-B11.cfg");',
     """    int cleaned = 0;
     for (const char* stem : {"vita-main", "nerf", "frame-trace", "input"})
     {
         const std::string base = std::string(Root) + "/" + stem;
-        for (const char* tail : {".log", "-prev.log", "-B09-prev.log"})
+        for (const char* tail : {".log", "-prev.log", "-B09-prev.log", "-B10-prev.log"})
             if (std::remove((base + tail).c_str()) == 0) ++cleaned;
-        for (int build = 1; build <= 8; ++build)
+        for (int build = 1; build <= 9; ++build)
         {
             const std::string older = base + "-B0" + std::to_string(build);
             for (const char* tail : {".log", "-prev.log"})
                 if (std::remove((older + tail).c_str()) == 0) ++cleaned;
         }
     }
-    Log(("B10 log cleaner: removed " + std::to_string(cleaned) + " old diagnostic files").c_str());
-\tLog("B10 profile: ux0:data/nerfvita/render-B10.cfg");""")
-print("B10: no AA, bounded cache experiment, cached settings and automatic log retention.")
+    Log(("B11 log cleaner: removed " + std::to_string(cleaned) + " old diagnostic files").c_str());
+\tLog("B11 profile: ux0:data/nerfvita/render-B11.cfg");""")
+print("B11: no AA, bounded cache experiment, cached settings and automatic log retention.")
+
+# B11: the original Nerf PDA, rather than the separate legacy HUD menu.
+replace(loop, 'std::string consolestr = packages->GetIniValue("system", "Engine.Engine", "Console");',
+    'std::string consolestr = "NerfMenu.NerfConsole";')
+replace(loop, 'keybindings["Escape"] = "ShowMenu";', 'keybindings["Escape"] = "ShowNerfMenu";')
+replace(loop, 'void Engine::InputEvent(EInputKey key, EInputType type, int delta)\n{',
+    """void Engine::InputEvent(EInputKey key, EInputType type, int delta)
+{
+    if (console && !playingAvi && key == IK_Escape &&
+        console->HasProperty("bUWindowActive"))
+    {
+        if (type == IST_Press)
+        {
+            if (console->GetBool("bUWindowActive"))
+            {
+                auto* root = console->HasProperty("Root") ? console->GetUObject("Root") : nullptr;
+                auto* main = NerfVitaMenu::Child(root, "MainWindow");
+                if (main) CallEvent(main, "Close");
+                else CallEvent(console, "CloseUWindow");
+            }
+            else
+            {
+                ReleaseAllInput();
+                CallEvent(console, "ShowNerfMenu");
+            }
+        }
+        return;
+    }""")
+# Preserve the software cursor and forward clicks to the actual UWindow
+# message dispatcher (NerfConsole's global KeyEvent bypasses WindowConsole).
+for event, msg in (("Down", 0), ("Up", 1)):
+    anchor = f"void Engine::OnWindowMouse{event}(const Point& pos, EInputKey key)\n{{"
+    replace(loop, anchor, anchor + f"""
+    if (VitaMenuMouse && key == IK_LeftMouse && console && console->HasProperty("bUWindowActive") &&
+        console->GetBool("bUWindowActive"))
+    {{
+        OnWindowMouseMove(pos);
+        auto* root = NerfVitaMenu::Child(console, "Root");
+        if (root)
+        {{
+            CallEvent(root, "WindowEvent", {{ ExpressionValue::ByteValue({msg}),
+                ExpressionValue::ObjectValue(nullptr),
+                ExpressionValue::FloatValue(console->GetFloat("MouseX")),
+                ExpressionValue::FloatValue(console->GetFloat("MouseY")),
+                ExpressionValue::IntValue(1) }});
+        }}
+        return;
+    }}
+""")
+# Preserve both Escape sources (the adapter previously overwrote START).
+replace(inp, 'set(InputKey::Escape,b&SCE_CTRL_START);',
+    'set(InputKey::Escape,(b&SCE_CTRL_START) || (menu && (b&SCE_CTRL_CIRCLE)));')
+replace(inp, '        set(InputKey::Escape,menu&&(b&SCE_CTRL_CIRCLE));\n', '')
+# B11 classical mesh optimization: reuse transformed positions and normals
+# per animated vertex, independent of per-corner UVs/material/lighting.
+# Parallel work only on immutable arrays, with all VM/texture/draw calls
+# remaining on the engine thread. Fall back to the original calculations
+# for out-of-range indices. No model detail or animation is removed.
+meshfile = engine / "SurrealEngine/Render/VisibleMesh.cpp"
+replace(meshfile, '#include "Precomp.h"', '#include "Precomp.h"\n#include "VitaJobs.h"\n#include <vector>\n#include <climits>')
+s = meshfile.read_text()
+for signature, next_signature in (
+    ("bool VisibleMesh::DrawMesh(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor", "bool VisibleMesh::DrawLodMesh("),
+    ("bool VisibleMesh::DrawLodMeshFace(", "bool VisibleMesh::DrawSkeletalMesh("),
+):
+    start = s.index(signature)
+    end = s.index(next_signature, start)
+    body = s[start:end]
+    anchor = "\tGouraudVertex vertices[3];"
+    assert body.count(anchor) == 1
+    old_start = body.index("\t\t\tsize_t vindex0 = vindex + vertexOffsets[0];")
+    old_end = body.index("\t\t\tnormals[i] = normalize(ObjectNormalToWorld * normal);", old_start) + len("\t\t\tnormals[i] = normalize(ObjectNormalToWorld * normal);")
+    old = body[old_start:old_end]
+    uv = next(line.strip() for line in old.splitlines() if "vertices[i].UV =" in line)
+    math = old[:old.index("\t\t\tvertices[i].Point =")]
+    math = math.replace("return false; // out of bounds", "return false;")
+    math = "\n".join(line[3:] if line.startswith("\t\t\t") else line for line in math.splitlines())
+    pre = """
+    struct NerfVertex { vec3 point, normal; bool valid = false; };
+    static const bool cacheEnabled = VitaConfigInt("classic_mesh_cache", 1) != 0;
+    static const int parallelMin = VitaConfigInt("classic_mesh_parallel_min", 384);
+    const size_t count = cacheEnabled && mesh->FrameVerts > 0 && mesh->FrameVerts <= 8192 ? size_t(mesh->FrameVerts) : 0;
+    std::vector<NerfVertex> cache(count);
+    auto buildVertex = [&](size_t vindex, NerfVertex& out) -> bool {
+""" + math + """
+        out.point = (ObjectToWorld * vec4(vertex, 1.0f)).xyz();
+        out.normal = normalize(ObjectNormalToWorld * normal);
+        out.valid = true;
+        return true;
+    };
+    if (count >= size_t(std::max(384, parallelMin)) && VitaJobs::Mode() >= 2 && !VitaJobs::asyncActive)
+    {
+        auto part = [&](int p) {
+            const size_t begin = count * p / 3, end = count * (p + 1) / 3;
+            for (size_t n = begin; n < end; ++n) buildVertex(n, cache[n]);
+        };
+        struct Job { decltype(part)* fn; } job{ &part };
+        VitaJobs::Run([](void* ctx, int p) { (*static_cast<Job*>(ctx)->fn)(p); }, &job, 3);
+    }
+"""
+    body = body[:old_start] + """
+            NerfVertex scratch;
+            NerfVertex& cached = vindex < cache.size() ? cache[vindex] : scratch;
+            if (!cached.valid && !buildVertex(vindex, cached)) return false;
+            vertices[i].Point = cached.point;
+            """ + uv + """
+            normals[i] = cached.normal;""" + body[old_end:]
+    body = body.replace(anchor, pre + anchor, 1)
+    s = s[:start] + body + s[end:]
+meshfile.write_text(s)
+print("B11: original PDA entry, native click dispatch, classic vertex cache and parallel transform experiment.")

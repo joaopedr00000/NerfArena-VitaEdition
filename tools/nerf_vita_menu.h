@@ -27,14 +27,22 @@ inline void Row(UObject* o,const char* n,float y) {
 }
 inline void Adapt(UObject* console) {
     auto* root=Child(console,"Root");
-    if(!root || UObject::GetUClassName(root)!="NerfRootWindow") return;
+    if(!root || !root->HasProperty("MainWindow")) return;
     auto* pda=Child(Child(root,"MainWindow"),"ClientArea");
     if(!pda) return;
     // Keep the original PDA background, art, button textures and sound.
     // Replace only PC-oriented helper strings and compact the visible rows.
+    static bool announced = false;
+    if (!announced) {
+        announced = true;
+        if (auto* f = std::fopen(VITA_DATA_ROOT "/menu-B11.log", "w")) {
+            std::fprintf(f, "Original Nerf PDA active; desktop settings adaptation applied\n");
+            std::fclose(f);
+        }
+    }
     auto* help=Child(pda,"HelpWindow");
-    Text(help,"DefaultHelp","X: Select   O / START: Back");
-    Text(help,"DefaultMultiPlayerHelp","X: Select   O: Back   PLAY: Join");
+    Text(help,"DefaultHelp","X: Select   O / START: Close");
+    Text(help,"DefaultMultiPlayerHelp","X: Select   O / START: Close");
     auto* opt=Child(pda,"OptionsScreen");
     auto* general=Child(opt,"GeneralScreen");
     if(Visible(opt) && Visible(general)) {
@@ -62,7 +70,7 @@ inline void Adapt(UObject* console) {
         }
         Hide(controls,"GeneralButton");
         Hide(controls,"MovementButton");
-        Caption(Child(controls,"OtherButton"),"Vita");
+        Caption(Child(controls,"OtherButton"),"Vita controls");
         Float(Child(controls,"OtherButton"),"WinLeft",24);
         if(other) {
             for(const char* n: {"JoystickLabel","EnableJoystickButton","DisableJoystickButton",
