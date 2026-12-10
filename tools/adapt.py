@@ -799,12 +799,12 @@ replace(aabb, "static Array<dvec4> planes; // Grr, memory allocations all over t
 replace(aabbh, "\tUActor* Owner = nullptr;", "\tArray<dvec4> planes;\n\tUActor* Owner = nullptr;")
 # Avoid evaluating bevels when a separating plane has already excluded
 # the entire sweep. ClipPlane's nohit flag cannot be cleared by ClipBevel.
-replace(aabb, "\t\t\tfor (int i = 0; i < hullPlanesCount; i++)\n\t\t\t{\n\t\t\t\tif (!cursor.ClipPlane(planes[i]))",
-    "\t\t\tbool rejected=false;\n\t\t\tfor (int i = 0; i < hullPlanesCount; i++)\n\t\t\t{\n\t\t\t\tif (!cursor.ClipPlane(planes[i]))")
-replace(aabb, "\t\t\t\t\tbreak;\n\t\t\t\t}\n\t\t\t}\n\n\t\t\t// Check for collision for any bevel plane",
-    "\t\t\t\t\trejected=true;\n\t\t\t\t\tbreak;\n\t\t\t\t}\n\t\t\t}\n\n\t\t\t// Check for collision for any bevel plane")
-replace(aabb, "\t\t\t// Check for collision for any bevel plane we need to insert at the hull edges\n\t\t\tfor (int i = 0; i < hullPlanesCount; i++)",
-    "\t\t\t// Check for collision for any bevel plane we need to insert at the hull edges\n\t\t\tfor (int i = 0; !rejected && i < hullPlanesCount; i++)")
+replace(aabb, "\t\t\t\tfor (int i = 0; i < hullPlanesCount; i++)\n\t\t\t\t{\n\t\t\t\t\tif (!cursor.ClipPlane(planes[i]))",
+    "\t\t\t\tbool rejected=false;\n\t\t\t\tfor (int i = 0; i < hullPlanesCount; i++)\n\t\t\t\t{\n\t\t\t\t\tif (!cursor.ClipPlane(planes[i]))")
+replace(aabb, "\t\t\t\t\t\tbreak;\n\t\t\t\t\t}\n\t\t\t\t}\n\n\t\t\t\t// Check for collision for any bevel plane",
+    "\t\t\t\t\t\trejected=true;\n\t\t\t\t\t\tbreak;\n\t\t\t\t\t}\n\t\t\t\t}\n\n\t\t\t\t// Check for collision for any bevel plane")
+replace(aabb, "\t\t\t\t// Check for collision for any bevel plane we need to insert at the hull edges\n\t\t\t\tfor (int i = 0; i < hullPlanesCount; i++)",
+    "\t\t\t\t// Check for collision for any bevel plane we need to insert at the hull edges\n\t\t\t\tfor (int i = 0; !rejected && i < hullPlanesCount; i++)")
 
 # Independent immutable world sweep overlaps the main-thread actor scan.
 # A single pending world query at a time; never interrupt existing mesh
