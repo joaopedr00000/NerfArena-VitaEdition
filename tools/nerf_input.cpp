@@ -19,6 +19,7 @@ Uint32 lastTicks=0;
 bool started=false;
 unsigned lastButtons=0;
 int samples=0;
+bool looking=false;
 void trace(const char* what,int a,int b,int c,int d) {
     if (auto* f=std::fopen(VITA_DATA_ROOT "/input.log","a")) {
         std::fprintf(f,"%s %d %d %d %d\n",what,a,b,c,d);
@@ -117,6 +118,11 @@ void VitaPollPad() {
             const int dx=int(remx),dy=int(remy);
             remx-=dx; remy-=dy;
             if(dx||dy) w->WindowHost->OnWindowRawMouseMove(dx,dy);
+            const bool moving=rx!=0 || ry!=0;
+            if(moving!=looking) {
+                looking=moving;
+                trace("look",moving,dx,dy,0);
+            }
         }
     } else if(samples++<8) trace("pad-error",result,0,0,0);
     for(unsigned i=0;i<want.size();++i) dispatch(w,static_cast<InputKey>(i),want[i]);
