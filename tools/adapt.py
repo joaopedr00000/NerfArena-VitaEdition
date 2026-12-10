@@ -1,4 +1,4 @@
-"""Prepare Nerf B11 from pinned Flipendo and SurrealEngine revisions."""
+"""Prepare Nerf B12 from pinned Flipendo and SurrealEngine revisions."""
 from pathlib import Path
 import sys
 import zipfile
@@ -17,9 +17,9 @@ def replace(path, old, new):
 cmake = vita / "CMakeLists.txt"
 for old, new in [
     ("set(VITA_APP_TARGET  flipendo)", "set(VITA_APP_TARGET  nerfvita)"),
-    ('"Harry Potter Flipendo"', '"Nerf Arena Blast B11"'),
+    ('"Harry Potter Flipendo"', '"Nerf Arena Blast B12"'),
     ('"FLPD00001"', '"NERF00001"'),
-    ('"00.03"', '"00.11"'),
+    ('"00.03"', '"00.12"'),
     ('"ux0:data/flipendo"', '"ux0:data/nerfvita"'),
     ('"hp1"', '"game"'),
     ('"System/HP.exe"', '"System/Nerf.exe"'),
@@ -54,7 +54,7 @@ replace(main, 'std::remove(VITA_DATA_ROOT "/vita-main.log");', 'std::remove(VITA
 replace(main, 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE))\n\t\tLog', 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE) && !FolderExists(gameFolder + "/System/nerf.exe"))\n\t\tLog')
 s = main.read_text()
 s = re.sub(r"#ifndef VITA_HP2\n\t// The save slot page.*?\n#endif", "", s, count=1, flags=re.S)
-s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B11: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
+s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B12: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
 s = s.replace('sceKernelCreateThread("flipendo"', 'sceKernelCreateThread("nerfvita"')
 # Return nonzero when the engine fails rather than reporting normal termination.
 s = s.replace('sceKernelExitProcess(0);\n\treturn 0;', 'sceKernelExitProcess(status);\n\treturn status;')
@@ -75,22 +75,22 @@ config = (
     "mesh_fast=1\ntrace_cache=1\nmover_trace=1\nbspinfo_cache=1\n"
     "lightmap_skip=1\nlightmap_incremental=1\ndynamic_light_list=1\n"
     "section_timers=0\nprobes=0\ndisplay_buffers=2\nclipper_scale=25\n"
-    "aim_assist=15\nclassic_mesh_cache=1\nclassic_mesh_parallel_min=384\n"
+    "aim_assist=15\nclassic_mesh_cache=1\nclassic_mesh_parallel_min=192\nrender_scale=90\nlab_metrics=1\n"
 )
 (vita / "render.cfg").write_text(config)
-# B11 uses a version-specific config, installed BEFORE any reader runs.
+# B12 uses a version-specific config, installed BEFORE any reader runs.
 # Old render.cfg and every save remain untouched.
 replace(main, "\tInstallBundledFiles();",
-    '\tconst std::string current = std::string(Root) + "/render-B11.cfg";\n'
+    '\tconst std::string current = std::string(Root) + "/render-B12.cfg";\n'
     '\tif (!FolderExists(current)) {\n'
     '\t\tconst std::string tmp = current + ".new";\n'
     '\t\tif (!CopyFile("app0:data/render.cfg", tmp) || sceIoRename(tmp.c_str(), current.c_str()) < 0) {\n'
     '\t\t\tstd::remove(tmp.c_str());\n'
-    '\t\t\tLog("B11 ERROR: could not install versioned render profile");\n'
+    '\t\t\tLog("B12 ERROR: could not install versioned render profile");\n'
     '\t\t\treturn 1;\n'
     '\t\t}\n'
     '\t}\n'
-    '\tLog("B11 profile: ux0:data/nerfvita/render-B11.cfg");\n'
+    '\tLog("B12 profile: ux0:data/nerfvita/render-B12.cfg");\n'
     '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 3), 2, 3));\n'
     '\tstd::remove(VITA_DATA_ROOT "/frame-trace-prev.log");\n'
     '\tstd::rename(VITA_DATA_ROOT "/frame-trace.log", VITA_DATA_ROOT "/frame-trace-prev.log");\n'
@@ -102,7 +102,7 @@ early = '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 
 assert s.count(early) == 2
 main.write_text(s.replace(early, "", 1))
 for config_reader in (vita / "VitaConfig.h", vita / "VitaRenderDevice.cpp"):
-    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B11.cfg"')
+    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B12.cfg"')
 # Disable MSAA for this diagnostic build only. Restore after baseline validation.
 window = engine / "SurrealWidgets/src/window/sdl2/sdl2_display_window.cpp"
 replace(window, "m_GLContext = SDL_GL_CreateContext(Handle.window);",
@@ -286,20 +286,20 @@ replace(loop, 'else if (command == "togglefullscreen")\n\t{',
     'else if (command == "togglefullscreen")\n\t{\n\t\treturn {}; // Vita always uses fullscreen')
 print("B08: original Nerf PDA adapted to Vita controls; resolution locked.")
 
-# B11: unique visible identity and independently named logs. Never mistake
+# B12: unique visible identity and independently named logs. Never mistake
 # logs from B03/B08 for this test. Record a run timestamp as early as possible.
 for path in (main, loop, inp):
     s = path.read_text()
     for name in ("vita-main", "nerf", "frame-trace", "input"):
-        s = s.replace("/" + name + "-prev.log", "/" + name + "-B11-prev.log")
-        s = s.replace("/" + name + ".log", "/" + name + "-B11.log")
+        s = s.replace("/" + name + "-prev.log", "/" + name + "-B12-prev.log")
+        s = s.replace("/" + name + ".log", "/" + name + "-B12.log")
     path.write_text(s)
 replace(main, '#include <cstdio>', '#include <cstdio>\n#include <ctime>')
 replace(main, '\tLog(("clocks: CPU ',
     '\tLog(("session: unix=" + std::to_string((long long)std::time(nullptr)) + " monotonic_us=" + std::to_string((unsigned long long)sceKernelGetSystemTimeWide())).c_str());\n\tLog(("clocks: CPU ')
-print("B11: versioned logs and render profile installed.")
+print("B12: versioned logs and render profile installed.")
 
-# B11: cache immutable internal config after installation, before worker threads.
+# B12: cache immutable internal config after installation, before worker threads.
 # Environment overrides remain live for controlled lab runs.
 cfg_header = vita / "VitaConfig.h"
 replace(cfg_header, "#include <malloc.h>", "#include <malloc.h>\n#include <map>\n#include <string>")
@@ -310,7 +310,7 @@ s = s[:start] + """inline int VitaConfigInt(const char* wanted, int defaultValue
 {
     static const auto settings = [] {
         std::map<std::string, int, std::less<>> values;
-        if (FILE* file = fopen(VITA_DATA_ROOT "/render-B11.cfg", "r"))
+        if (FILE* file = fopen(VITA_DATA_ROOT "/render-B12.cfg", "r"))
         {
             char line[256], name[64];
             int value;
@@ -340,7 +340,7 @@ replace(main, "int main(int, char**)\n{",
     """extern "C" GLboolean __real_vglInitExtended(int, int, int, int, SceGxmMultisampleMode);
 extern "C" GLboolean __wrap_vglInitExtended(int pool, int width, int height, int ram, SceGxmMultisampleMode requested)
 {
-    Log(("B11 AA: requested MSAA enum=" + std::to_string((int)requested) +
+    Log(("B12 AA: requested MSAA enum=" + std::to_string((int)requested) +
         "; forcing SCE_GXM_MULTISAMPLE_NONE; FXAA absent").c_str());
     return __real_vglInitExtended(pool, width, height, ram, SCE_GXM_MULTISAMPLE_NONE);
 }
@@ -349,13 +349,13 @@ int main(int, char**)
 {""")
 
 # Cleanup only explicitly owned log names, never recurse into game/save data.
-# Keep B09's most recent logs for comparisons and B11's current + previous.
-replace(main, '\tLog("B11 profile: ux0:data/nerfvita/render-B11.cfg");',
+# Keep B09's most recent logs for comparisons and B12's current + previous.
+replace(main, '\tLog("B12 profile: ux0:data/nerfvita/render-B12.cfg");',
     """    int cleaned = 0;
     for (const char* stem : {"vita-main", "nerf", "frame-trace", "input"})
     {
         const std::string base = std::string(Root) + "/" + stem;
-        for (const char* tail : {".log", "-prev.log", "-B09-prev.log", "-B10-prev.log"})
+        for (const char* tail : {".log", "-prev.log", "-B09-prev.log", "-B10-prev.log", "-B11-prev.log"})
             if (std::remove((base + tail).c_str()) == 0) ++cleaned;
         for (int build = 1; build <= 9; ++build)
         {
@@ -364,11 +364,11 @@ replace(main, '\tLog("B11 profile: ux0:data/nerfvita/render-B11.cfg");',
                 if (std::remove((older + tail).c_str()) == 0) ++cleaned;
         }
     }
-    Log(("B11 log cleaner: removed " + std::to_string(cleaned) + " old diagnostic files").c_str());
-\tLog("B11 profile: ux0:data/nerfvita/render-B11.cfg");""")
-print("B11: no AA, bounded cache experiment, cached settings and automatic log retention.")
+    Log(("B12 log cleaner: removed " + std::to_string(cleaned) + " old diagnostic files").c_str());
+\tLog("B12 profile: ux0:data/nerfvita/render-B12.cfg");""")
+print("B12: no AA, bounded cache experiment, cached settings and automatic log retention.")
 
-# B11: the original Nerf PDA, rather than the separate legacy HUD menu.
+# B12: the original Nerf PDA, rather than the separate legacy HUD menu.
 replace(loop, 'std::string consolestr = packages->GetIniValue("system", "Engine.Engine", "Console");',
     'std::string consolestr = "NerfMenu.NerfConsole";')
 replace(loop, 'keybindings["Escape"] = "ShowMenu";', 'keybindings["Escape"] = "ShowNerfMenu";')
@@ -420,7 +420,7 @@ for event, msg in (("Down", 0), ("Up", 1)):
 replace(inp, 'set(InputKey::Escape,b&SCE_CTRL_START);',
     'set(InputKey::Escape,(b&SCE_CTRL_START) || (menu && (b&SCE_CTRL_CIRCLE)));')
 replace(inp, '        set(InputKey::Escape,menu&&(b&SCE_CTRL_CIRCLE));\n', '')
-# B11 classical mesh optimization: reuse transformed positions and normals
+# B12 classical mesh optimization: reuse transformed positions and normals
 # per animated vertex, independent of per-corner UVs/material/lighting.
 # Parallel work only on immutable arrays, with all VM/texture/draw calls
 # remaining on the engine thread. Fall back to the original calculations
@@ -457,14 +457,14 @@ for signature, next_signature in (
         out.valid = true;
         return true;
     };
-    if (count >= size_t(std::max(384, parallelMin)) && VitaJobs::Mode() >= 2 && !VitaJobs::asyncActive)
+    if (count >= size_t(std::max(128, parallelMin)) && VitaJobs::Mode() >= 2 && !VitaJobs::asyncActive)
     {
         auto part = [&](int p) {
-            const size_t begin = count * p / 3, end = count * (p + 1) / 3;
+            const size_t begin = count * p / 6, end = count * (p + 1) / 6;
             for (size_t n = begin; n < end; ++n) buildVertex(n, cache[n]);
         };
         struct Job { decltype(part)* fn; } job{ &part };
-        VitaJobs::Run([](void* ctx, int p) { (*static_cast<Job*>(ctx)->fn)(p); }, &job, 3);
+        VitaJobs::Run([](void* ctx, int p) { (*static_cast<Job*>(ctx)->fn)(p); }, &job, 6);
     }
 """
     body = body[:old_start] + """
@@ -477,4 +477,111 @@ for signature, next_signature in (
     body = body.replace(anchor, pre + anchor, 1)
     s = s[:start] + body + s[end:]
 meshfile.write_text(s)
-print("B11: original PDA entry, native click dispatch, classic vertex cache and parallel transform experiment.")
+print("B12: original PDA entry, native click dispatch, classic vertex cache and parallel transform experiment.")
+
+# B12: record actual job distribution. A job count is not CPU utilization.
+jobs = vita / "VitaJobs.h"
+replace(jobs, "inline Shared shared;", """inline Shared shared;
+    inline std::atomic<unsigned> executed[3]{};
+""")
+replace(jobs, "inline void Work()", "inline void Work(int worker = 0)")
+replace(jobs, "shared.fn(shared.context, i);", "shared.fn(shared.context, i);\n\t\t\texecuted[worker].fetch_add(1, std::memory_order_relaxed);")
+replace(jobs, "shared.inside.fetch_add(1);\n\t\t\tWork();", "shared.inside.fetch_add(1);\n\t\t\tWork(id + 1);")
+# Keep equal-distance path tie behavior. Avoid sorting all end points when
+# there is exactly one cheapest endpoint; no bot tick, collision or AI removed.
+pathfile = engine / "SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Path.cpp"
+replace(pathfile, "\tstd::sort(stepEnds.begin(), stepEnds.end(), [&](size_t a, size_t b) { return steps[a].distance < steps[b].distance; });",
+    """    auto best = std::min_element(stepEnds.begin(), stepEnds.end(), [&](size_t a, size_t b) { return steps[a].distance < steps[b].distance; });
+    auto ties = std::count_if(stepEnds.begin(), stepEnds.end(), [&](size_t a) { return steps[a].distance == steps[*best].distance; });
+    if (ties == 1) std::iter_swap(stepEnds.begin(), best);
+    else std::sort(stepEnds.begin(), stepEnds.end(), [&](size_t a, size_t b) { return steps[a].distance < steps[b].distance; });""")
+# Keep native display and logical coordinates. Draw into an offscreen color
+# target at 90%, then scale once at presentation. The entire image (including
+# HUD) is scaled; 100% is the exact B11 path. No FXAA or MSAA. GL queue and
+# FBO are mutually exclusive until queue support can be validated.
+rd = vita / "VitaRenderDevice.cpp"
+replace(rd, '#include "VitaGLQueue.h"', '#include "VitaGLQueue.h"\n#include "VitaJobs.h"')
+replace(rd, "static uint64_t vitaFrameStarts[64];", """namespace NerfScale {
+static GLuint fbo=0, color=0, depth=0;
+static int w=0,h=0;
+static int X(int x, int logical) { return fbo && logical>0 ? int((long long)x*w/logical) : x; }
+static int Y(int y, int logical) { return fbo && logical>0 ? int((long long)y*h/logical) : y; }
+static void Destroy() {
+    if(fbo) glDeleteFramebuffers(1,&fbo);
+    if(color) glDeleteTextures(1,&color);
+    if(depth) glDeleteRenderbuffers(1,&depth);
+    fbo=color=depth=0;
+}
+static bool Init(int percent) {
+    w=960*percent/100; h=((544*percent/100)+1)&~1;
+    glGenTextures(1,&color);
+    glBindTexture(GL_TEXTURE_2D,color);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glGenFramebuffers(1,&fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,color,0);
+    glGenRenderbuffers(1,&depth);
+    glBindRenderbuffer(GL_RENDERBUFFER,depth);
+    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT16,w,h);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depth);
+    const bool ok=fbo && color && depth && glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE && glGetError()==GL_NO_ERROR;
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    glBindRenderbuffer(GL_RENDERBUFFER,0);
+    glBindTexture(GL_TEXTURE_2D,0);
+    if(!ok) Destroy();
+    return ok;
+}
+}
+static uint64_t vitaFrameStarts[64];""")
+replace(rd, "\tLoadSettings();\n\tViewport->SetGLSwapInterval", """    LoadSettings();
+    const int scale=std::clamp(VitaConfigInt("render_scale",100),75,100);
+    if(scale<100) {
+        settings.glThread=false;
+        if(NerfScale::Init(scale))
+            LogMessage("B12 render target: "+std::to_string(NerfScale::w)+"x"+std::to_string(NerfScale::h)+" -> 960x544");
+        else LogMessage("B12 render target: FBO failed, native fallback 960x544");
+    } else LogMessage("B12 render target: native 960x544");
+\tViewport->SetGLSwapInterval""")
+replace(rd, "\tgl->WaitIdle();\n\t// (the thread stays", "\tgl->WaitIdle();\n\tNerfScale::Destroy();\n\t// (the thread stays")
+replace(rd, "\tstatSurfaces = statPolygons = statTiles = statDraws = 0;\n\n\tgl->Viewport(0, 0, width, height);", """    statSurfaces = statPolygons = statTiles = statDraws = 0;
+    if(NerfScale::fbo) glBindFramebuffer(GL_FRAMEBUFFER,NerfScale::fbo);
+    gl->Viewport(0,0,NerfScale::X(width,width),NerfScale::Y(height,height));""")
+s = rd.read_text()
+anchor = "\tgl->Viewport(x, y, w, h);"
+assert s.count(anchor) == 2
+s=s.replace(anchor, """    gl->Viewport(NerfScale::X(x,width),NerfScale::Y(y,height),
+        NerfScale::X(x+w,width)-NerfScale::X(x,width),
+        NerfScale::Y(y+h,height)-NerfScale::Y(y,height));""")
+rd.write_text(s)
+replace(rd, "\tReleaseRetiredChunks(false);\n\n\tdouble beforeSwap = NowMs();", """    ReleaseRetiredChunks(false);
+    if(NerfScale::fbo) {
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,NerfScale::fbo);
+        glViewport(0,0,width,height);
+        glBlitFramebuffer(0,0,NerfScale::w,NerfScale::h,0,0,width,height,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
+    }
+    double beforeSwap = NowMs();""")
+# Report raw frame durations in 120-frame summaries; no per-frame disk writes.
+replace(rd, "\tframeCount++;\n\tif (frameCount == 1)", """    frameCount++;
+    static const bool metrics=VitaConfigInt("lab_metrics",1)!=0;
+    if(metrics && frameMs>0) {
+        static double samples[120];
+        static int n=0;
+        samples[n++]=frameMs;
+        if(n==120) {
+            std::sort(samples,samples+n);
+            int late=0;
+            for(int i=0;i<n;++i) if(samples[i]>1000.0/30.0) ++late;
+            LogMessage("B12 lab: frame="+std::to_string(frameCount)+" n=120 p99_ms="+std::to_string(samples[118])+
+              " max_ms="+std::to_string(samples[119])+" over_33ms="+std::to_string(late)+
+              " jobs_main="+std::to_string(VitaJobs::executed[0].exchange(0))+
+              " jobs_worker1="+std::to_string(VitaJobs::executed[1].exchange(0))+
+              " jobs_worker2="+std::to_string(VitaJobs::executed[2].exchange(0)));
+            n=0;
+        }
+    }
+\tif (frameCount == 1)""")
+print("B12: 90% FBO experiment, classic jobs distribution and exact frame-time summaries.")
