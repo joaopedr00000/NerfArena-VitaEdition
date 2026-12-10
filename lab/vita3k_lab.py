@@ -16,8 +16,8 @@ p.add_argument("--game",type=Path,required=True,help="Original PC installation d
 p.add_argument("--vpk",type=Path,required=True)
 p.add_argument("--out",type=Path,required=True,help="New, empty test directory")
 p.add_argument("--backend",choices=("Vulkan","OpenGL"),default="OpenGL")
-p.add_argument("--build",default="B12")
-p.add_argument("--profile",choices=("native","scaled","serial","threaded","diagnostic"),default="scaled")
+p.add_argument("--build",default="B13")
+p.add_argument("--profile",choices=("native","scaled","serial","threaded","diagnostic","lighting-off","cache-off"),default="native")
 p.add_argument("--seconds",type=int,default=120)
 p.add_argument("--level",default="PM-Amateur")
 a=p.parse_args()
@@ -59,7 +59,9 @@ profile={"render_scale":100,"mesh_threads":2,"gl_thread":0,"section_timers":0,"p
 if a.profile=="scaled": profile["render_scale"]=90
 if a.profile=="serial": profile["mesh_threads"]=1
 if a.profile=="threaded": profile["gl_thread"]=1
-if a.profile=="diagnostic": profile.update(section_timers=1,probes=1)
+if a.profile=="diagnostic": profile.update(section_timers=1,probes=1,script_profile=1,vm_laps=1,probe_every=30)
+if a.profile=="lighting-off": profile["classic_light_cache"]=0
+if a.profile=="cache-off": profile.update(font_cache=0,vm_front_cache=0)
 cfg_lines={line.split("=",1)[0]:line.split("=",1)[1] for line in settings.splitlines() if "=" in line and not line.startswith("#")}
 cfg_lines.update({k:str(v) for k,v in profile.items()})
 (data/f"render-{a.build}.cfg").write_text("".join(f"{k}={v}\n" for k,v in cfg_lines.items()))
@@ -123,7 +125,9 @@ try:
                     subprocess.run(["xdotool","keyup",*keys],env=env,check=True)
             report["survived"]=proc.poll() is None
             contents=nlog.read_text(errors="replace")
-            report["combat"]=("LoadMap "+a.level in contents and contents.count("auto startup begin")>=4)
+            from frame_budget import analyze
+            report["frame_budget"]=analyze(contents, level=a.level)
+            report["combat"]=("LoadMap "+a.level in contents and report["frame_budget"]["bots"]>=4)
             subprocess.run(["import","-window","root",str(a.out/"combat.png")],env=env,check=True)
             trace=data/f"input-{a.build}.log"
             if trace.is_file():
@@ -142,4 +146,4 @@ finally:
         if src.is_file(): shutil.copy2(src,a.out/name)
     (a.out/"report.json").write_text(json.dumps(report,indent=2)+"\n")
 print(json.dumps(report,indent=2))
-raise SystemExit(0 if all(report[k] for k in ("boot","input","survived","combat")) else 1)
+raise SystemExit(0 if all(report[k] for k in ("boot","input","survived","combat")) and report.get("frame_budget",{}).get("passes_frame_budget",False) else 1)

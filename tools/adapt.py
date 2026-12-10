@@ -616,8 +616,8 @@ replace(fc, "\t\tmap.emplace(key, func);", """    {
 # object, not a global cache of potentially collected object pointers.
 font_h=engine/"SurrealEngine/Packages/Engine/Resources/UFont.h"
 font_cpp=engine/"SurrealEngine/Packages/Engine/Resources/UFont.cpp"
-replace(font_h, "\tFontGlyph FindGlyph(char c) const;",
-    """    FontGlyph FindGlyph(char c) const;
+replace(font_h, "\tFontGlyph FindGlyph(uint32_t c) const;",
+    """    FontGlyph FindGlyph(uint32_t c) const;
     mutable FontGlyph nerfGlyphs[256];
     mutable bool nerfGlyphValid[256]{};""")
 replace(font_cpp, '#include "UFont.h"', '#include "UFont.h"\n#include "VitaConfig.h"\n#include <cstring>')
@@ -625,12 +625,15 @@ replace(font_cpp, "void UFont::Load(ObjectStream* stream)\n{",
     "void UFont::Load(ObjectStream* stream)\n{\n    std::memset(nerfGlyphValid,0,sizeof(nerfGlyphValid));")
 replace(font_cpp, "\tFontGlyph glyph = FindGlyph(c);",
     """    static const bool cache=VitaConfigInt("font_cache",1)!=0;
-    const unsigned slot=(unsigned char)c;
-    if(cache && nerfGlyphValid[slot]) return nerfGlyphs[slot];
+    const uint32_t slot=c;
+    if(cache && slot<256 && nerfGlyphValid[slot]) return nerfGlyphs[slot];
     FontGlyph glyph=FindGlyph(c);""")
-replace(font_cpp, "\treturn glyph;\n}", """    if(cache) { nerfGlyphs[slot]=glyph; nerfGlyphValid[slot]=true; }
+replace(font_cpp, "\treturn glyph;\n}", """    if(cache && slot<256) { nerfGlyphs[slot]=glyph; nerfGlyphValid[slot]=true; }
     return glyph;
 }""")
+
+replace(font_cpp, "void UFont::SetNativeGlyphs(UTexture* texture, Array<FontCharacter> characters, std::unordered_map<uint16_t, uint16_t> remap)\n{",
+    "void UFont::SetNativeGlyphs(UTexture* texture, Array<FontCharacter> characters, std::unordered_map<uint16_t, uint16_t> remap)\n{\n    std::memset(nerfGlyphValid,0,sizeof(nerfGlyphValid));")
 
 # Avoid tree allocations when deduplicating a small collision hit list;
 # keep stable hit ordering, world hits, and exact fractions.

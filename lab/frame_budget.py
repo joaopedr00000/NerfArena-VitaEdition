@@ -7,7 +7,7 @@ import re
 import statistics
 from pathlib import Path
 
-def analyze(text):
+def analyze(text, level='PM-Amateur'):
     # Identify gameplay from the actual map load and original WarBots startup.
     # Exclude menu intervals and the first two full blocks after all bots spawn.
     map_ok=False
@@ -19,7 +19,7 @@ def analyze(text):
     gaps=0
     prev=None
     for line in text.splitlines():
-        if "LoadMap PM-Amateur" in line and ": start:" in line:
+        if "LoadMap "+level in line and ": start:" in line:
             map_ok=True
             bots.clear()
             warmup=2
@@ -35,7 +35,7 @@ def analyze(text):
             else:
                 frame=int(m[1]); ms=sum(map(float,m.groups()[1:]))
                 if ms>0: averages.append((frame,1000/ms))
-        m=re.search(r"B12 lab: frame=(\d+) n=(\d+) p99_ms=([\d.]+) max_ms=([\d.]+) over_33ms=(\d+) jobs_main=(\d+) jobs_worker1=(\d+) jobs_worker2=(\d+)",line)
+        m=re.search(r"B(?:12|13) lab: frame=(\d+) n=(\d+) p99_ms=([\d.]+) max_ms=([\d.]+) over_33ms=(\d+) jobs_main=(\d+) jobs_worker1=(\d+) jobs_worker2=(\d+)",line)
         if m and ready and warmup==0:
             frame,n=int(m[1]),int(m[2])
             if prev is not None and frame-prev!=n: gaps+=1
