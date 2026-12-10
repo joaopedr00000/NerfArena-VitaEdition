@@ -1,4 +1,4 @@
-"""Prepare Nerf B07 from pinned Flipendo and SurrealEngine revisions."""
+"""Prepare Nerf B08 from pinned Flipendo and SurrealEngine revisions."""
 from pathlib import Path
 import sys
 import zipfile
@@ -19,7 +19,7 @@ for old, new in [
     ("set(VITA_APP_TARGET  flipendo)", "set(VITA_APP_TARGET  nerfvita)"),
     ('"Harry Potter Flipendo"', '"Nerf Arena Blast Vita"'),
     ('"FLPD00001"', '"NERF00001"'),
-    ('"00.03"', '"00.07"'),
+    ('"00.03"', '"00.08"'),
     ('"ux0:data/flipendo"', '"ux0:data/nerfvita"'),
     ('"hp1"', '"game"'),
     ('"System/HP.exe"', '"System/Nerf.exe"'),
@@ -54,7 +54,7 @@ replace(main, 'std::remove(VITA_DATA_ROOT "/vita-main.log");', 'std::remove(VITA
 replace(main, 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE))\n\t\tLog', 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE) && !FolderExists(gameFolder + "/System/nerf.exe"))\n\t\tLog')
 s = main.read_text()
 s = re.sub(r"#ifndef VITA_HP2\n\t// The save slot page.*?\n#endif", "", s, count=1, flags=re.S)
-s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B07: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
+s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B08: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
 s = s.replace('sceKernelCreateThread("flipendo"', 'sceKernelCreateThread("nerfvita"')
 # Return nonzero when the engine fails rather than reporting normal termination.
 s = s.replace('sceKernelExitProcess(0);\n\treturn 0;', 'sceKernelExitProcess(status);\n\treturn status;')
@@ -261,3 +261,20 @@ inp = vita / "vita_input.cpp"
 replace(inp, 'const double speed=1350.0*std::clamp(VitaConfigInt("camera_speed",100),25,400)/100.0;',
     'static const double speed=1350.0*std::clamp(VitaConfigInt("camera_speed",100),25,400)/100.0;')
 print("B07: experimental performance settings and micro aim slowdown installed.")
+
+# B08: adapt the original UWindow PDA at runtime. No game package is modified.
+# Preserve the original scripts, artwork, profiles, weapon and multiplayer pages.
+menu_header = Path(__file__).resolve().parent / "nerf_vita_menu.h"
+(engine / "SurrealEngine/nerf_vita_menu.h").write_text(menu_header.read_text())
+replace(loop, "Engine* engine = nullptr;", '#include "nerf_vita_menu.h"\n\nEngine* engine = nullptr;')
+replace(loop, "void Engine::TickWindow()\n{",
+    'void Engine::TickWindow()\n{\n\tif (console && console->GetStateName() == "UWindow") NerfVitaMenu::Adapt(console);')
+# Lock the viewport to the native Vita panel, independent of existing PC INIs.
+replace(loop, "int width = client->StartupFullscreen ? client->FullscreenViewportX : client->WindowedViewportX;\n\tint height = client->StartupFullscreen ? client->FullscreenViewportY : client->WindowedViewportY;\n\tbool fullscreen = client->StartupFullscreen;",
+    "int width = 960;\n\tint height = 544;\n\tbool fullscreen = true;")
+replace(loop, 'else if (command == "getres")\n\t{',
+    'else if (command == "getres")\n\t{\n\t\treturn "960x544";')
+replace(loop, 'window->SetResolution(args[1]);', 'return {}; // Vita panel resolution is internally managed')
+replace(loop, 'else if (command == "togglefullscreen")\n\t{',
+    'else if (command == "togglefullscreen")\n\t{\n\t\treturn {}; // Vita always uses fullscreen')
+print("B08: original Nerf PDA adapted to Vita controls; resolution locked.")
