@@ -4516,3 +4516,98 @@ replace(test,"    return 0;\n}",'''    using namespace NerfLabSwitch;
     return 0;
 }''')
 print("LAB01: separate app NERFLAB01, separate data directory, 14 live profiles, 2 counterbalanced rounds, automatic map resets and CSV.")
+
+
+# Long-run durability: retain completed CSV rows across forced exits.
+# A resumed phase is reloaded and warmed up rather than mixing partial
+# runs. Keep the previous CSV if the plan/version changes.
+p=vita/"NerfLabRunner.h"
+replace(p,"#include <cstdint>","#include <cstdint>\n#include <string>\n#include <vector>\n#include <psp2/kernel/processmgr.h>")
+replace(p,"inline uint64_t phaseBegin=0,last=0,checkpoint=0;",
+    "inline uint64_t phaseBegin=0,last=0,checkpoint=0,powerTick=0;")
+replace(p,"inline void Report(bool final){\n    if(!stats.n || !stats.us)return;",
+    "inline bool Report(bool final){\n    if(!stats.n || !stats.us)return false;")
+replace(p,'    if(final)if(FILE* f=std::fopen(Csv,"a")){',
+    '''    if(final){
+        FILE* f=std::fopen(Csv,"a");
+        if(!f){NerfSessionLog::Write("LAB","ERROR CSV open failed",true);return false;}''')
+replace(p,'        std::fprintf(f,"%d,%d,%s,%llu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%llu\\n",',
+    '        const int wrote=std::fprintf(f,"%d,%d,%s,%llu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%llu\\n",')
+replace(p,"        std::fclose(f);\n    }\n}\ntemplate<class Reload> bool Start",
+    '''        const int closed=std::fclose(f);
+        if(wrote<=0 || closed!=0){NerfSessionLog::Write("LAB","ERROR CSV write failed",true);return false;}
+    }
+    return true;
+}
+inline int ProfileForPhase(int n){
+    const int index=n%NerfLabSwitch::Count;
+    return (n/NerfLabSwitch::Count)%2?NerfLabSwitch::Count-1-index:index;
+}
+inline constexpr const char* Header="phase,round,profile,frames,seconds,fps,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,over33_pct,over50_count,over100_count,tick_ms,draw_ms,nav_ms,hud_ms,gl_wait_ms,heap_peak_bytes\\n";
+inline bool InitCsv(){
+    const std::string plan=std::string("LAB01-PLAN-2 ")+std::to_string(Seconds())+" "+
+        std::to_string(Warm())+" "+std::to_string(Rounds())+" "+std::to_string(NerfLabSwitch::Count)+"\\n";
+    const char* planPath=VITA_DATA_ROOT "/lab-plan.txt";
+    bool resume=false;
+    if(FILE* f=std::fopen(planPath,"r")){
+        char line[128]{};
+        resume=std::fgets(line,sizeof(line),f) && plan==line;
+        std::fclose(f);
+    }
+    resume=resume && VitaConfigInt("lab_resume",1)!=0;
+    std::vector<std::string> rows;
+    if(resume)if(FILE* f=std::fopen(Csv,"r")){
+        char line[1024]{};
+        if(std::fgets(line,sizeof(line),f) && std::string(line)==Header){
+            while(rows.size()<size_t(NerfLabSwitch::Count*Rounds()) && std::fgets(line,sizeof(line),f)){
+                const std::string row=line;
+                if(row.empty() || row.back()!='\\n' || std::count(row.begin(),row.end(),',')!=19)break;
+                int n=0,round=0;char name[80]{};
+                if(std::sscanf(line,"%d,%d,%79[^,]",&n,&round,name)!=3 ||
+                   n!=int(rows.size())+1 || round!=int(rows.size())/NerfLabSwitch::Count+1 ||
+                   std::string(name)!=NerfLabSwitch::Names[ProfileForPhase(n-1)])break;
+                rows.push_back(row);
+            }
+        }
+        std::fclose(f);
+    }
+    if(!resume){
+        std::remove(VITA_DATA_ROOT "/lab-results-prev.csv");
+        std::rename(Csv,VITA_DATA_ROOT "/lab-results-prev.csv");
+    }
+    const std::string tmp=std::string(Csv)+".tmp";
+    FILE* f=std::fopen(tmp.c_str(),"w");
+    if(!f)return false;
+    bool ok=std::fputs(Header,f)>=0;
+    for(const auto& row:rows)if(std::fputs(row.c_str(),f)<0)ok=false;
+    if(std::fclose(f)!=0)ok=false;
+    if(!ok || std::rename(tmp.c_str(),Csv)!=0)return false;
+    f=std::fopen(planPath,"w");
+    if(!f)return false;
+    ok=std::fputs(plan.c_str(),f)>=0;
+    if(std::fclose(f)!=0)ok=false;
+    if(!ok)return false;
+    phase=int(rows.size());
+    NerfSessionLog::Write("LAB","resume_completed_phases="+std::to_string(phase),true);
+    return true;
+}
+template<class Reload> bool Start''')
+replace(p,"    const int index=phase%NerfLabSwitch::Count;\n    active=(phase/NerfLabSwitch::Count)%2?NerfLabSwitch::Count-1-index:index;",
+    "    active=ProfileForPhase(phase);")
+replace(p,'''        std::remove(VITA_DATA_ROOT "/lab-results-prev.csv");
+        std::rename(Csv,VITA_DATA_ROOT "/lab-results-prev.csv");
+        if(FILE* f=std::fopen(Csv,"w")){
+            std::fputs("phase,round,profile,frames,seconds,fps,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,over33_pct,over50_count,over100_count,tick_ms,draw_ms,nav_ms,hud_ms,gl_wait_ms,heap_peak_bytes\\n",f);
+            std::fclose(f);
+        }''',
+    '''        if(!InitCsv()){NerfSessionLog::Write("LAB","ERROR cannot initialize CSV; aborting",true);return false;}''')
+replace(p,"    const uint64_t now=NerfFrameMetrics::Now();\n    const uint64_t warm=",
+    """    const uint64_t now=NerfFrameMetrics::Now();
+    if(now-powerTick>=10000000){
+        sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);powerTick=now;
+    }
+    const uint64_t warm=""")
+replace(p,"        Report(true);++phase;return Start(reload);",
+    "        if(!Report(true)){done=true;return false;}++phase;return Start(reload);")
+cfg.write_text(cfg.read_text()+"lab_resume=1\n")
+print("LAB01: durable resume from completed phase CSV, periodic system idle tick, stop on storage failure.")
