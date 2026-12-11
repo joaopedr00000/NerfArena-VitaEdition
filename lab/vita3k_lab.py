@@ -16,7 +16,7 @@ p.add_argument("--game",type=Path,required=True,help="Original PC installation d
 p.add_argument("--vpk",type=Path,required=True)
 p.add_argument("--out",type=Path,required=True,help="New, empty test directory")
 p.add_argument("--backend",choices=("Vulkan","OpenGL"),default="OpenGL")
-p.add_argument("--build",default="B17")
+p.add_argument("--build",default="B18")
 p.add_argument("--profile",choices=("native","scaled","serial","threaded","diagnostic","lighting-off","cache-off","collision-serial","affinity-auto","collision-parallel","affinity-fixed","nav-original","text-original","gpu-original","gpu-088","gpu-trial"),default="native")
 p.add_argument("--seconds",type=int,default=120)
 p.add_argument("--level",default="PM-Amateur")

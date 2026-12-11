@@ -1,4 +1,4 @@
-"""Prepare Nerf B17 from pinned Flipendo and SurrealEngine revisions."""
+"""Prepare Nerf B18 from pinned Flipendo and SurrealEngine revisions."""
 from pathlib import Path
 import sys
 import zipfile
@@ -17,9 +17,9 @@ def replace(path, old, new):
 cmake = vita / "CMakeLists.txt"
 for old, new in [
     ("set(VITA_APP_TARGET  flipendo)", "set(VITA_APP_TARGET  nerfvita)"),
-    ('"Harry Potter Flipendo"', '"Nerf Arena Blast B17"'),
+    ('"Harry Potter Flipendo"', '"Nerf Arena Blast B18"'),
     ('"FLPD00001"', '"NERF00001"'),
-    ('"00.03"', '"00.17"'),
+    ('"00.03"', '"00.18"'),
     ('"ux0:data/flipendo"', '"ux0:data/nerfvita"'),
     ('"hp1"', '"game"'),
     ('"System/HP.exe"', '"System/Nerf.exe"'),
@@ -54,7 +54,7 @@ replace(main, 'std::remove(VITA_DATA_ROOT "/vita-main.log");', 'std::remove(VITA
 replace(main, 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE))\n\t\tLog', 'if (!FolderExists(gameFolder + "/" VITA_GAME_EXE) && !FolderExists(gameFolder + "/System/nerf.exe"))\n\t\tLog')
 s = main.read_text()
 s = re.sub(r"#ifndef VITA_HP2\n\t// The save slot page.*?\n#endif", "", s, count=1, flags=re.S)
-s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B17: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
+s = s.replace('"SE-HP.ini"', '"SE-Nerf.ini"').replace('flipendo: main started', 'nerfvita B18: main started').replace('flipendo: the engine stopped', 'nerfvita: the engine stopped')
 s = s.replace('sceKernelCreateThread("flipendo"', 'sceKernelCreateThread("nerfvita"')
 # Return nonzero when the engine fails rather than reporting normal termination.
 s = s.replace('sceKernelExitProcess(0);\n\treturn 0;', 'sceKernelExitProcess(status);\n\treturn status;')
@@ -78,19 +78,19 @@ config = (
     "aim_assist=15\nclassic_mesh_cache=1\nclassic_mesh_parallel_min=256\nrender_scale=100\nlab_metrics=1\nclassic_light_cache=1\nfont_cache=1\nvm_front_cache=1\ncollision_parallel=0\ncollision_min_nodes=512\nengine_core0=0\nclassic_mesh_chunk=128\nmesh_job_min_us=90\nnav_hint=1\ntext_size_cache=1\njob_timing=1\ngpu_classic_mesh=0\n"
 )
 (vita / "render.cfg").write_text(config)
-# B17 uses a version-specific config, installed BEFORE any reader runs.
+# B18 uses a version-specific config, installed BEFORE any reader runs.
 # Old render.cfg and every save remain untouched.
 replace(main, "\tInstallBundledFiles();",
-    '\tconst std::string current = std::string(Root) + "/render-B17.cfg";\n'
+    '\tconst std::string current = std::string(Root) + "/render-B18.cfg";\n'
     '\tif (!FolderExists(current)) {\n'
     '\t\tconst std::string tmp = current + ".new";\n'
     '\t\tif (!CopyFile("app0:data/render.cfg", tmp) || sceIoRename(tmp.c_str(), current.c_str()) < 0) {\n'
     '\t\t\tstd::remove(tmp.c_str());\n'
-    '\t\t\tLog("B17 ERROR: could not install versioned render profile");\n'
+    '\t\t\tLog("B18 ERROR: could not install versioned render profile");\n'
     '\t\t\treturn 1;\n'
     '\t\t}\n'
     '\t}\n'
-    '\tLog("B17 profile: ux0:data/nerfvita/render-B17.cfg");\n'
+    '\tLog("B18 profile: ux0:data/nerfvita/render-B18.cfg");\n'
     '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 3), 2, 3));\n'
     '\tstd::remove(VITA_DATA_ROOT "/frame-trace-prev.log");\n'
     '\tstd::rename(VITA_DATA_ROOT "/frame-trace.log", VITA_DATA_ROOT "/frame-trace-prev.log");\n'
@@ -102,7 +102,7 @@ early = '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 
 assert s.count(early) == 2
 main.write_text(s.replace(early, "", 1))
 for config_reader in (vita / "VitaConfig.h", vita / "VitaRenderDevice.cpp"):
-    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B17.cfg"')
+    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B18.cfg"')
 # Disable MSAA for this diagnostic build only. Restore after baseline validation.
 window = engine / "SurrealWidgets/src/window/sdl2/sdl2_display_window.cpp"
 replace(window, "m_GLContext = SDL_GL_CreateContext(Handle.window);",
@@ -286,20 +286,20 @@ replace(loop, 'else if (command == "togglefullscreen")\n\t{',
     'else if (command == "togglefullscreen")\n\t{\n\t\treturn {}; // Vita always uses fullscreen')
 print("B08: original Nerf PDA adapted to Vita controls; resolution locked.")
 
-# B17: unique visible identity and independently named logs. Never mistake
+# B18: unique visible identity and independently named logs. Never mistake
 # logs from B03/B08 for this test. Record a run timestamp as early as possible.
 for path in (main, loop, inp):
     s = path.read_text()
     for name in ("vita-main", "nerf", "frame-trace", "input"):
-        s = s.replace("/" + name + "-prev.log", "/" + name + "-B17-prev.log")
-        s = s.replace("/" + name + ".log", "/" + name + "-B17.log")
+        s = s.replace("/" + name + "-prev.log", "/" + name + "-B18-prev.log")
+        s = s.replace("/" + name + ".log", "/" + name + "-B18.log")
     path.write_text(s)
 replace(main, '#include <cstdio>', '#include <cstdio>\n#include <ctime>')
 replace(main, '\tLog(("clocks: CPU ',
     '\tLog(("session: unix=" + std::to_string((long long)std::time(nullptr)) + " monotonic_us=" + std::to_string((unsigned long long)sceKernelGetSystemTimeWide())).c_str());\n\tLog(("clocks: CPU ')
-print("B17: versioned logs and render profile installed.")
+print("B18: versioned logs and render profile installed.")
 
-# B17: cache immutable internal config after installation, before worker threads.
+# B18: cache immutable internal config after installation, before worker threads.
 # Environment overrides remain live for controlled lab runs.
 cfg_header = vita / "VitaConfig.h"
 replace(cfg_header, "#include <malloc.h>", "#include <malloc.h>\n#include <map>\n#include <string>")
@@ -310,7 +310,7 @@ s = s[:start] + """inline int VitaConfigInt(const char* wanted, int defaultValue
 {
     static const auto settings = [] {
         std::map<std::string, int, std::less<>> values;
-        if (FILE* file = fopen(VITA_DATA_ROOT "/render-B17.cfg", "r"))
+        if (FILE* file = fopen(VITA_DATA_ROOT "/render-B18.cfg", "r"))
         {
             char line[256], name[64];
             int value;
@@ -340,7 +340,7 @@ replace(main, "int main(int, char**)\n{",
     """extern "C" GLboolean __real_vglInitExtended(int, int, int, int, SceGxmMultisampleMode);
 extern "C" GLboolean __wrap_vglInitExtended(int pool, int width, int height, int ram, SceGxmMultisampleMode requested)
 {
-    Log(("B17 AA: requested MSAA enum=" + std::to_string((int)requested) +
+    Log(("B18 AA: requested MSAA enum=" + std::to_string((int)requested) +
         "; forcing SCE_GXM_MULTISAMPLE_NONE; FXAA absent").c_str());
     return __real_vglInitExtended(pool, width, height, ram, SCE_GXM_MULTISAMPLE_NONE);
 }
@@ -348,27 +348,48 @@ extern "C" GLboolean __wrap_vglInitExtended(int pool, int width, int height, int
 int main(int, char**)
 {""")
 
-# Cleanup only explicitly owned log names, never recurse into game/save data.
-# Keep B09's most recent logs for comparisons and B17's current + previous.
-replace(main, '\tLog("B17 profile: ux0:data/nerfvita/render-B17.cfg");',
-    """    int cleaned = 0;
-    for (const char* stem : {"vita-main", "nerf", "frame-trace", "input"})
-    {
-        const std::string base = std::string(Root) + "/" + stem;
-        for (const char* tail : {".log", "-prev.log", "-B09-prev.log", "-B10-prev.log", "-B11-prev.log", "-B12-prev.log", "-B13-prev.log", "-B14-prev.log", "-B15-prev.log"})
-            if (std::remove((base + tail).c_str()) == 0) ++cleaned;
-        for (int build = 1; build <= 9; ++build)
-        {
-            const std::string older = base + "-B0" + std::to_string(build);
-            for (const char* tail : {".log", "-prev.log"})
-                if (std::remove((older + tail).c_str()) == 0) ++cleaned;
+# Enumerate only the app's data root. No recursive deletes and no generic
+# *.log removal: the allowlist understands every prior build dynamically.
+current_build = int(re.search(r"Nerf Arena Blast B(\d+)", cmake.read_text()).group(1))
+(vita / "NerfLogCleanup.h").write_text(Path(__file__).with_name("log_cleanup.h").read_text())
+replace(main, '#include <psp2/io/stat.h>', '#include <psp2/io/stat.h>\n#include <psp2/io/dirent.h>\n#include <vector>\n#include "NerfLogCleanup.h"')
+replace(main, '\tLog("B18 profile: ux0:data/nerfvita/render-B18.cfg");',
+    """    int cleaned=0, failed=0;
+    unsigned long long bytes=0;
+    struct OldLog { std::string name; unsigned long long size; };
+    std::vector<OldLog> oldLogs;
+    const SceUID directory=sceIoDopen(Root);
+    if(directory>=0) {
+        int status=0;
+        SceIoDirent entry{};
+        while((status=sceIoDread(directory,&entry))>0) {
+            if(SCE_S_ISREG(entry.d_stat.st_mode) &&
+               NerfOldLog(entry.d_name, CURRENT_BUILD))
+                oldLogs.push_back({entry.d_name,(unsigned long long)entry.d_stat.st_size});
+            entry=SceIoDirent{};
         }
-    }
-    Log(("B17 log cleaner: removed " + std::to_string(cleaned) + " old diagnostic files").c_str());
-\tLog("B17 profile: ux0:data/nerfvita/render-B17.cfg");""")
-print("B17: no AA, bounded cache experiment, cached settings and automatic log retention.")
+        sceIoDclose(directory);
+        if(status<0) {
+            Log("B18 log cleaner: directory read failed; no cleanup performed");
+            oldLogs.clear();
+        }
+        // Close enumeration before changing the directory. Recheck type
+        // before deletion, so directories or unrelated names are untouched.
+        for(const auto& item:oldLogs) {
+            const auto path=std::string(Root)+"/"+item.name;
+            SceIoStat st{};
+            if(sceIoGetstat(path.c_str(),&st)>=0 && SCE_S_ISREG(st.st_mode) &&
+               sceIoRemove(path.c_str())>=0) {++cleaned;bytes+=item.size;}
+            else ++failed;
+        }
+    } else Log("B18 log cleaner: could not open data root");
+    Log(("B18 log cleaner: removed "+std::to_string(cleaned)+
+         " old diagnostic files; bytes="+std::to_string(bytes)+
+         " failed="+std::to_string(failed)).c_str());
+\tLog("B18 profile: ux0:data/nerfvita/render-B18.cfg");""".replace("CURRENT_BUILD",str(current_build)))
+print("B18: no AA, bounded cache experiment, cached settings and automatic log retention.")
 
-# B17: the original Nerf PDA, rather than the separate legacy HUD menu.
+# B18: the original Nerf PDA, rather than the separate legacy HUD menu.
 replace(loop, 'std::string consolestr = packages->GetIniValue("system", "Engine.Engine", "Console");',
     'std::string consolestr = "NerfMenu.NerfConsole";')
 replace(loop, 'keybindings["Escape"] = "ShowMenu";', 'keybindings["Escape"] = "ShowNerfMenu";')
@@ -420,7 +441,7 @@ for event, msg in (("Down", 0), ("Up", 1)):
 replace(inp, 'set(InputKey::Escape,b&SCE_CTRL_START);',
     'set(InputKey::Escape,(b&SCE_CTRL_START) || (menu && (b&SCE_CTRL_CIRCLE)));')
 replace(inp, '        set(InputKey::Escape,menu&&(b&SCE_CTRL_CIRCLE));\n', '')
-# B17 classical mesh optimization: reuse transformed positions and normals
+# B18 classical mesh optimization: reuse transformed positions and normals
 # per animated vertex, independent of per-corner UVs/material/lighting.
 # Parallel work only on immutable arrays, with all VM/texture/draw calls
 # remaining on the engine thread. Fall back to the original calculations
@@ -477,9 +498,9 @@ for signature, next_signature in (
     body = body.replace(anchor, pre + anchor, 1)
     s = s[:start] + body + s[end:]
 meshfile.write_text(s)
-print("B17: original PDA entry, native click dispatch, classic vertex cache and parallel transform experiment.")
+print("B18: original PDA entry, native click dispatch, classic vertex cache and parallel transform experiment.")
 
-# B17: record actual job distribution. A job count is not CPU utilization.
+# B18: record actual job distribution. A job count is not CPU utilization.
 jobs = vita / "VitaJobs.h"
 replace(jobs, "inline Shared shared;", """inline Shared shared;
     inline std::atomic<unsigned> executed[3]{};
@@ -540,9 +561,9 @@ replace(rd, "\tLoadSettings();\n\tViewport->SetGLSwapInterval", """    LoadSetti
     if(scale<100) {
         settings.glThread=false;
         if(NerfScale::Init(scale))
-            LogMessage("B17 render target: "+std::to_string(NerfScale::w)+"x"+std::to_string(NerfScale::h)+" -> 960x544");
-        else LogMessage("B17 render target: FBO failed, native fallback 960x544");
-    } else LogMessage("B17 render target: native 960x544");
+            LogMessage("B18 render target: "+std::to_string(NerfScale::w)+"x"+std::to_string(NerfScale::h)+" -> 960x544");
+        else LogMessage("B18 render target: FBO failed, native fallback 960x544");
+    } else LogMessage("B18 render target: native 960x544");
 \tViewport->SetGLSwapInterval""")
 replace(rd, "\tgl->WaitIdle();\n\t// (the thread stays", "\tgl->WaitIdle();\n\tNerfScale::Destroy();\n\t// (the thread stays")
 replace(rd, "\tstatSurfaces = statPolygons = statTiles = statDraws = 0;\n\n\tgl->Viewport(0, 0, width, height);", """    statSurfaces = statPolygons = statTiles = statDraws = 0;
@@ -575,7 +596,7 @@ replace(rd, "\tframeCount++;\n\tif (frameCount == 1)", """    frameCount++;
             std::sort(samples,samples+n);
             int late=0;
             for(int i=0;i<n;++i) if(samples[i]>1000.0/30.0) ++late;
-            LogMessage("B17 lab: frame="+std::to_string(frameCount)+" n=120 p99_ms="+std::to_string(samples[118])+
+            LogMessage("B18 lab: frame="+std::to_string(frameCount)+" n=120 p99_ms="+std::to_string(samples[118])+
               " max_ms="+std::to_string(samples[119])+" over_33ms="+std::to_string(late)+
               " jobs_main="+std::to_string(VitaJobs::executed[0].exchange(0))+
               " jobs_worker1="+std::to_string(VitaJobs::executed[1].exchange(0))+
@@ -584,9 +605,9 @@ replace(rd, "\tframeCount++;\n\tif (frameCount == 1)", """    frameCount++;
         }
     }
 \tif (frameCount == 1)""")
-print("B17: 90% FBO experiment, classic jobs distribution and exact frame-time summaries.")
+print("B18: 90% FBO experiment, classic jobs distribution and exact frame-time summaries.")
 
-# B17: fixed-size front cache for the existing VM lookup cache.
+# B18: fixed-size front cache for the existing VM lookup cache.
 # Preserve all existing invalidation sites; misses still use the original path.
 fc = vita / "VitaFuncCache.h"
 replace(fc, "#include <cstdint>", "#include <cstdint>\n#include \"VitaConfig.h\"")
@@ -683,7 +704,7 @@ replace(rd, "\tBegin2D();\n\tstatTiles++;",
     Begin2D();
     statTiles++;""")
 replace(rd, '            n=0;\n        }\n    }\n\tif (frameCount == 1)',
-    """            LogMessage("B17 HUD: glyphs="+std::to_string(NerfHudMetrics::glyphs)+
+    """            LogMessage("B18 HUD: glyphs="+std::to_string(NerfHudMetrics::glyphs)+
                 " text_calls="+std::to_string(NerfHudMetrics::textCalls)+
                 " tiles="+std::to_string(NerfHudMetrics::tiles)+
                 " culled="+std::to_string(NerfHudMetrics::culled));
@@ -699,12 +720,12 @@ replace(jobs, "inline bool started = false;",
     "inline SceUID nerfThreadIds[Workers]={-1,-1};\ninline bool started = false;")
 replace(jobs, "\t\t\tint id = i;",
     "\t\t\tnerfThreadIds[i]=thread;\n\t\t\tint id = i;")
-replace(rd, '            LogMessage("B17 HUD: glyphs="',
+replace(rd, '            LogMessage("B18 HUD: glyphs="',
     """            static uint64_t lastCpu[3]{};
             static uint64_t lastWall=0;
             const uint64_t wall=sceKernelGetProcessTimeWide();
             SceUID ids[3]={sceKernelGetThreadId(),VitaJobs::nerfThreadIds[0],VitaJobs::nerfThreadIds[1]};
-            std::string cpu="B17 CPU: elapsed_us="+std::to_string(lastWall?wall-lastWall:0);
+            std::string cpu="B18 CPU: elapsed_us="+std::to_string(lastWall?wall-lastWall:0);
             for(int i=0;i<3;++i) {
                 SceKernelThreadInfo info{};
                 info.size=sizeof(info);
@@ -719,7 +740,7 @@ replace(rd, '            LogMessage("B17 HUD: glyphs="',
             }
             lastWall=wall;
             LogMessage(cpu);
-            LogMessage("B17 HUD: glyphs=" """ .rstrip())
+            LogMessage("B18 HUD: glyphs=" """ .rstrip())
 # Parallelize pure vertex lighting/fog for the common actor flags, and cache
 # other material variants on demand. No VM, textures, draw calls on workers.
 s=meshfile.read_text()
@@ -762,9 +783,9 @@ for signature,next_signature,baseflags in (
             }""")
     s=s[:start]+body+s[end:]
 meshfile.write_text(s)
-print("B17: original HUD profiling and glyph caching, VM front cache, exact collision dedupe, parallel lighting and CPU run clocks.")
+print("B18: original HUD profiling and glyph caching, VM front cache, exact collision dedupe, parallel lighting and CPU run clocks.")
 
-# B17: prevent the engine's heavy main thread from competing with the two
+# B18: prevent the engine's heavy main thread from competing with the two
 # fixed worker affinities. The workers remain a shared job pool, not a
 # subsystem-per-core arrangement.
 replace(main, '#include <psp2/kernel/threadmgr.h>', '#include <psp2/kernel/threadmgr.h>\n#include <psp2/kernel/cpu.h>')
@@ -772,10 +793,10 @@ replace(main, 'SceUID thread = sceKernelCreateThread("nerfvita", EngineThread, e
     """const int engineMask = VitaConfigInt("engine_core0",1) ? SCE_KERNEL_CPU_MASK_USER_0 : 0;
     SceUID thread = sceKernelCreateThread("nerfvita", EngineThread, enginePriority, 16 * 1024 * 1024, 0, engineMask, nullptr);
     if(thread < 0 && engineMask) {
-        Log("B17 engine affinity request rejected; falling back to inherited mask");
+        Log("B18 engine affinity request rejected; falling back to inherited mask");
         thread = sceKernelCreateThread("nerfvita", EngineThread, enginePriority, 16 * 1024 * 1024, 0, 0, nullptr);
     }
-    if(thread >= 0) Log(("B17 engine affinity mask="+std::to_string(sceKernelGetThreadCpuAffinityMask(thread))).c_str());""")
+    if(thread >= 0) Log(("B18 engine affinity mask="+std::to_string(sceKernelGetThreadCpuAffinityMask(thread))).c_str());""")
 # Variable-sized mesh jobs: a common queue hands out small chunks to any
 # available participant. Cap count to limit synchronization overhead.
 s=meshfile.read_text()
@@ -856,9 +877,9 @@ body=body.replace(old,"""            join.Finish();
             if(!dispatched || world.failed) world.Run();
             hits.push_back(world.hits);""")
 trace.write_text(s[:start]+body+s[end:])
-print("B17: shared fine-grained mesh jobs, dedicated main affinity, concurrent read-only world and actor collision scans.")
+print("B18: shared fine-grained mesh jobs, dedicated main affinity, concurrent read-only world and actor collision scans.")
 
-# B17: keep B14 collision dispatch as opt-in, not default. Reuse AABB
+# B18: keep B14 collision dispatch as opt-in, not default. Reuse AABB
 # scratch on each calling thread to avoid allocating for every sweep.
 replace(aabbh, "\tArray<dvec4> planes;\n\tUActor* Owner = nullptr;", "\tUActor* Owner = nullptr;")
 replace(aabb, "void TraceAABBModel::Trace(const dvec3 origin,", "static thread_local Array<dvec4> planes;\n\nvoid TraceAABBModel::Trace(const dvec3 origin,")
@@ -932,11 +953,11 @@ new="""        static const int baseChunk=std::clamp(VitaConfigInt("classic_mesh
         }"""
 assert s.count(old)==2
 meshfile.write_text(s.replace(old,new))
-replace(rd, '            LogMessage("B17 HUD: glyphs="',
-    """            LogMessage("B17 jobs: main_us="+std::to_string(VitaJobs::workUs[0].exchange(0))+
+replace(rd, '            LogMessage("B18 HUD: glyphs="',
+    """            LogMessage("B18 jobs: main_us="+std::to_string(VitaJobs::workUs[0].exchange(0))+
                 " worker1_us="+std::to_string(VitaJobs::workUs[1].exchange(0))+
                 " worker2_us="+std::to_string(VitaJobs::workUs[2].exchange(0)));
-            LogMessage("B17 HUD: glyphs=" """.rstrip())
+            LogMessage("B18 HUD: glyphs=" """.rstrip())
 # Original navigation graph: use reverse links only as a positive hint.
 # Verify the actual forward reference and active-list membership. If
 # any condition fails, execute the full original scan unchanged.
@@ -1017,11 +1038,11 @@ body=body[:a]+"""            if(lastGlyphPage!=glyph.Texture) {
 s=s[:start]+body+s[end:]
 canvasfile.write_text(s)
 replace(canvasfile, '#include "NerfHudMetrics.h"', '#include "NerfHudMetrics.h"\n#include "VitaConfig.h"')
-print("B17: measured shared scheduling, adaptive coarse mesh batches, verified navigation hints and bounded HUD measurement cache.")
+print("B18: measured shared scheduling, adaptive coarse mesh batches, verified navigation hints and bounded HUD measurement cache.")
 
 SHADER_CODE = "// GPU offload for regular classic UE1 meshes. Cg source, compiled by vitaGL.\n// The CPU chooses frames, textures and the original light list; the GPU\n// interpolates positions/normals, transforms them and evaluates the light.\nstatic const char* nerfClassicVS = R\"CG(\nuniform float4x4 objectMatrix;\nuniform float4x4 viewMatrix;\nuniform float4x4 projectionMatrix;\nuniform float3x3 normalMatrix;\nuniform float4 anim; // t0, fatness, ScaleGlow, light count\nuniform float4 ambient;\nuniform float4 lightPosRadius[8];\nuniform float4 lightColor[8];\nuniform float4 material; // unlit, two-sided, exposure, masked\nvoid main(float3 p0, float3 p1, float3 n0, float3 n1, float2 uv,\n          out float4 position : POSITION, out float2 texcoord : TEXCOORD0,\n          out float3 color : COLOR0) {\n    float3 p = lerp(p0+n0*anim.y,p1+n1*anim.y,anim.x);\n    float4 world=mul(float4(p,1.0),objectMatrix);\n    float3 normal=normalize(mul(lerp(n0,n1,anim.x),normalMatrix));\n    float3 dynamicLight=float3(0.0,0.0,0.0);\n    for(int i=0;i<8;++i) {\n        if(float(i)<anim.w && material.x<0.5) {\n            float3 L=lightPosRadius[i].xyz-world.xyz;\n            float lensqr=dot(L,L);\n            float ds=lensqr*lightPosRadius[i].w;\n            if(ds<1.0) {\n                float v=sqrt(ds+0.0001);\n                float v2=v*v;\n                float attenuation=min((1.0+2.0*v2*v-3.0*v2)/v,1.0);\n                float d=dot(L*rsqrt(max(lensqr,1.0e-20)),normal);\n                attenuation*=material.y>0.5?abs(d):max(d,0.0);\n                dynamicLight+=lightColor[i].xyz*attenuation;\n            }\n        }\n    }\n    color=(material.x>0.5?float3(0.5,0.5,0.5):min((ambient.xyz+dynamicLight*anim.z)*3.0,float3(1.0,1.0,1.0)))*material.z;\n    texcoord=uv;\n    position=mul(mul(world,viewMatrix),projectionMatrix);\n}\n)CG\";\nstatic const char* nerfClassicFS = R\"CG(\nuniform sampler2D tex;\nfloat4 main(float2 texcoord:TEXCOORD0,float3 color:COLOR0):COLOR {\n    float4 c=tex2D(tex,texcoord);\n    return float4(c.rgb*color,c.a);\n}\n)CG\";\n"
 
-# B17: shader-assisted classic mesh path. Original renderer is always
+# B18: shader-assisted classic mesh path. Original renderer is always
 # available. No fog, environment mapping, alpha/masked, or tween changes.
 device_h=engine/"SurrealEngine/RenderDevice/RenderDevice.h"
 vdevice_h=vita/"VitaRenderDevice.h"
@@ -1079,7 +1100,7 @@ bool VitaRenderDevice::NerfInitShader()
         if(!ok) {
             char msg[512]{};
             glGetShaderInfoLog(shader,sizeof(msg),nullptr,msg);
-            LogMessage(std::string("B17 GPU shader compile failed: ")+msg);
+            LogMessage(std::string("B18 GPU shader compile failed: ")+msg);
             glDeleteShader(shader);
             return 0;
         }
@@ -1099,7 +1120,7 @@ bool VitaRenderDevice::NerfInitShader()
             if(!ok) {
                 char msg[512]{};
                 glGetProgramInfoLog(nerfProgram,sizeof(msg),nullptr,msg);
-                LogMessage(std::string("B17 GPU shader link failed: ")+msg);
+                LogMessage(std::string("B18 GPU shader link failed: ")+msg);
                 glDeleteProgram(nerfProgram);
                 nerfProgram=0;
             } else {
@@ -1121,10 +1142,10 @@ bool VitaRenderDevice::NerfInitShader()
     if(vs) glDeleteShader(vs);
     if(fs) glDeleteShader(fs);
     if(!nerfProgram || nerfShaderFailed) {
-        LogMessage("B17 GPU classic: unavailable, retaining B15 fixed-function path");
+        LogMessage("B18 GPU classic: unavailable, retaining B15 fixed-function path");
         return false;
     }
-    LogMessage("B17 GPU classic: Cg program linked; runtime visual validation pending");
+    LogMessage("B18 GPU classic: Cg program linked; runtime visual validation pending");
     return true;
 }
 
@@ -1220,17 +1241,17 @@ void VitaRenderDevice::NerfFlushGpu()
     nerfVertices.clear();nerfTexture=nullptr;
     if(error!=GL_NO_ERROR) {
         nerfShaderFailed=true;
-        LogMessage("B17 GPU classic: draw error "+std::to_string(error)+"; subsequent meshes use CPU fallback");
+        LogMessage("B18 GPU classic: draw error "+std::to_string(error)+"; subsequent meshes use CPU fallback");
     }
 }
 void VitaRenderDevice::NerfGpuEnd() { NerfFlushGpu(); }
 """
 rd.write_text(s)
-replace(rd,'            LogMessage("B17 HUD: glyphs="',
-    """            LogMessage("B17 GPU: tris="+std::to_string(nerfGpuTris)+" draws="+std::to_string(nerfGpuDraws)+
+replace(rd,'            LogMessage("B18 HUD: glyphs="',
+    """            LogMessage("B18 GPU: tris="+std::to_string(nerfGpuTris)+" draws="+std::to_string(nerfGpuDraws)+
                 " fallback="+std::to_string(nerfGpuFallback)+" shader_failed="+std::to_string(nerfShaderFailed));
             nerfGpuTris=nerfGpuDraws=nerfGpuFallback=0;
-            LogMessage("B17 HUD: glyphs=" """.rstrip())
+            LogMessage("B18 HUD: glyphs=" """.rstrip())
 # Intercept both classical mesh paths. For eligible faces, bypass the
 # CPU's position interpolation, normal transforms and vertex lighting.
 # Never evaluate a script or texture object from a GPU worker.
@@ -1273,16 +1294,16 @@ for signature,next_signature,index_code,uv_code in (
     body=body.replace(anchor,gpu+anchor)
     s=s[:start]+body+s[end:]
 meshfile.write_text(s)
-print("B17: programmable GPU classic mesh path, shader fallback, per-frame coverage counters.")
+print("B18: programmable GPU classic mesh path, shader fallback, per-frame coverage counters.")
 
-# B17 recovery: keep the tested B15 graphics path as default.
+# B18 recovery: keep the tested B15 graphics path as default.
 # Durable trial marker: a GPU abort cannot be caught by a C++ exception
 # or glGetError. Never automatically retry a failed experimental session.
 replace(rd, "bool VitaRenderDevice::NerfInitShader()\n{", """namespace {
-static const char* nerfTrialMarker=VITA_DATA_ROOT "/gpu-B17-trial.pending";
+static const char* nerfTrialMarker=VITA_DATA_ROOT "/gpu-B18-trial.pending";
 static bool nerfTrialStarted=false;
 static void NerfGpuStage(const char* stage) {
-    FILE* f=std::fopen(VITA_DATA_ROOT "/gpu-B17-stage.log","a");
+    FILE* f=std::fopen(VITA_DATA_ROOT "/gpu-B18-stage.log","a");
     if(f) { std::fprintf(f,"%s\\n",stage);std::fflush(f);std::fclose(f); }
 }
 }
@@ -1303,7 +1324,7 @@ replace(rd,"    nerfShaderTried=true;\n    auto compile=", """    nerfShaderTrie
     if(FILE* existing=std::fopen(nerfTrialMarker,"r")) {
         std::fclose(existing);
         nerfShaderFailed=true;
-        LogMessage("B17 GPU trial blocked by previous unfinished session; CPU fallback");
+        LogMessage("B18 GPU trial blocked by previous unfinished session; CPU fallback");
         return false;
     }
     FILE* marker=std::fopen(nerfTrialMarker,"w");
@@ -1312,7 +1333,7 @@ replace(rd,"    nerfShaderTried=true;\n    auto compile=", """    nerfShaderTrie
     const bool closed=std::fclose(marker)==0;
     if(!marked || !closed) {nerfShaderFailed=true;return false;}
     nerfTrialStarted=true;
-    std::remove(VITA_DATA_ROOT "/gpu-B17-stage.log");
+    std::remove(VITA_DATA_ROOT "/gpu-B18-stage.log");
     NerfGpuStage("begin shader trial");
     auto compile=""")
 replace(rd,"        glShaderSource(shader,1,&src,nullptr);\n        glCompileShader(shader);", """        const GLint length=GLint(std::strlen(src));
@@ -1339,4 +1360,4 @@ replace(rd,"    glDrawArrays(GL_TRIANGLES,0,(GLsizei)nerfVertices.size());", """
     if(firstDraw) { NerfGpuStage("first draw returned"); firstDraw=false; }""")
 replace(rd,"\tgl->WaitIdle();\n\tNerfScale::Destroy();\n\t// (the thread stays",
     "\tgl->WaitIdle();\n\tNerfScale::Destroy();\n\tif(nerfTrialStarted) { glFinish(); std::remove(nerfTrialMarker); }\n\t// (the thread stays")
-print("B17: conservative default, durable experimental shader crash guard and stage trace.")
+print("B18: conservative default, durable experimental shader crash guard and stage trace.")
