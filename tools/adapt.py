@@ -2898,33 +2898,7 @@ replace(trace,"\tstd::stable_sort(hits.begin(), hits.end(), [](const auto& a, co
             *pos=value;
         }
     } else std::stable_sort(hits.begin(),hits.end(),[](const auto& a,const auto& b){return a.Fraction<b.Fraction;});""")
-replace(trace,"""\tstd::set<UActor*> seenActors;
-\tCollisionHitList uniqueHits;
-\tfor (auto& hit : hits)
-\t{
-\t\tif (hit.Actor)
-\t\t{
-\t\t\tif (seenActors.find(hit.Actor) == seenActors.end())
-\t\t\t{
-\t\t\t\tseenActors.insert(hit.Actor);
-\t\t\t\tuniqueHits.push_back(hit);
-\t\t\t}
-\t\t}
-\t\telse
-\t\t{
-\t\t\tuniqueHits.push_back(hit);
-\t\t}
-\t}""","""    CollisionHitList uniqueHits;
-    if(hits.end()-hits.begin()<=16) {
-        for(const auto& hit:hits) {
-            bool seen=false;
-            if(hit.Actor) for(const auto& old:uniqueHits) if(old.Actor==hit.Actor){seen=true;break;}
-            if(!seen)uniqueHits.push_back(hit);
-        }
-    } else {
-        std::set<UActor*> seenActors;
-        for(const auto& hit:hits) if(!hit.Actor || seenActors.insert(hit.Actor).second)uniqueHits.push_back(hit);
-    }""")
+# Earlier optimization already uses a linear deduplication path for small lists.
 # Retain a small bounded per-surface static shadow calculation cache is
 # already implemented by the engine; do not duplicate the entire lightmap.
 # Run remaining purely numerical lightmap output conversion on workers.
