@@ -4273,3 +4273,246 @@ replace(test,"    return 0;\n}",r'''    uint32_t rnd=1234567;
 # hud_string_cache switch, including benchmark mode 4.
 cfg.write_text(cfg.read_text().replace("vm_vector_string_cache=1\n",""))
 print("B28: disk-persistent exact static light results, bit-identical shadow reference tests.")
+
+
+# LAB01 is a separate installable application, never an update of NERF00001.
+# Keep all writes, settings, trial markers, saves and logs in an independent
+# root. The owner copies the original game data to that root once.
+replace(cmake,'"NERF00001"','"NERFLAB01"')
+replace(cmake,'"Nerf Arena Blast B28"','"Nerf Arena - Performance Lab"')
+replace(cmake,'"00.28"','"01.00"')
+for p in [cmake,main,cfg_header,rd,vita/"NerfSessionLog.h"]:
+    p.write_text(p.read_text().replace("ux0:data/nerfvita","ux0:data/nerflab")
+        .replace("render-B28.cfg","render-LAB01.cfg")
+        .replace("nerf-B28","nerf-lab"))
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("B28-LightCache","LAB01-B28"))
+main.write_text(main.read_text().replace("nerfvita B28: main started","Nerf Performance LAB01: main started")
+    .replace("B28 profile:","LAB01 profile:"))
+cfg.write_text(cfg.read_text()+"lab_seconds=240\nlab_warmup_seconds=20\nlab_rounds=2\nlab_autorun=1\n")
+# Cheap live profile override. The original config value is cached once,
+# just as in the game; only the profile number is atomic. GPU-side code
+# may read it without racing the engine thread. All transitions occur
+# between complete map loads.
+(vita/"NerfLabSwitch.h").write_text(r'''#pragma once
+#include <atomic>
+namespace NerfLabSwitch {
+enum Key {
+    Routes,RouteCache,RouteWorker,RouteWorkerMin,WorldCache,RayCache,BevelCache,
+    IncomingIndex,LightCache,ShadowBlur,LightJobs,LightJobMin,LightAccumulate,
+    LightAccumulateMin,Vbo,GpuMesh,MeshMin,MeshJobUs,MeshChunk,HudString,TextSize,
+    Collision,CollisionMin
+};
+inline constexpr int Count=14;
+inline constexpr const char* Names[Count]={
+    "B28_BASELINE","LEGACY_INVENTORY","NO_ROUTE_CACHE","NO_NAV_GEOMETRY_CACHE",
+    "NO_LIGHT_CACHE","ORIGINAL_SHADOW_BLUR","SERIAL_LIGHTING","FINE_LIGHT_JOBS",
+    "NO_GPU_VBO","CPU_CLASSIC_MESH","FINE_MESH_JOBS","NO_HUD_TEXT_CACHE",
+    "SERIAL_COLLISION","COMBINED_TUNED"
+};
+inline std::atomic<int> profile{0};
+inline int Value(Key k,int baseline){
+    const int p=profile.load(std::memory_order_relaxed);
+    switch(p){
+    case 1: if(k==Routes)return 0;break;
+    case 2: if(k==RouteCache)return 0;break;
+    case 3: if(k==WorldCache||k==RayCache||k==BevelCache||k==IncomingIndex)return 0;break;
+    case 4: if(k==LightCache)return 0;break;
+    case 5: if(k==ShadowBlur)return 0;break;
+    case 6: if(k==LightJobs||k==LightAccumulate)return 0;break;
+    case 7: if(k==LightJobMin)return 256;if(k==LightAccumulateMin)return 1024;break;
+    case 8: if(k==Vbo)return 0;break;
+    case 9: if(k==GpuMesh)return 0;break;
+    case 10: if(k==MeshMin)return 32;if(k==MeshJobUs)return 30;if(k==MeshChunk)return 32;break;
+    case 11: if(k==HudString||k==TextSize)return 0;break;
+    case 12: if(k==Collision)return 0;break;
+    case 13:
+        if(k==LightJobMin)return 256;
+        if(k==LightAccumulateMin)return 1024;
+        if(k==MeshMin||k==MeshChunk)return 32;
+        if(k==MeshJobUs)return 30;
+        if(k==RouteWorkerMin)return 256;
+        if(k==CollisionMin)return 512;
+        break;
+    }
+    return baseline;
+}
+}
+''')
+# Convert only the listed cached locals into live lab selectors.
+# The normal main branch retains the original static settings.
+switches={
+    "inventory_route_mode":"Routes","inventory_route_cache":"RouteCache",
+    "inventory_route_worker":"RouteWorker","inventory_worker_min_edges":"RouteWorkerMin",
+    "nav_world_cache":"WorldCache","nav_ray_cache":"RayCache","hull_bevel_cache":"BevelCache",
+    "nav_incoming_index":"IncomingIndex","light_exact_cache":"LightCache","shadow_fast_blur":"ShadowBlur",
+    "light_jobs":"LightJobs","light_job_min_texels":"LightJobMin",
+    "light_accumulate_jobs":"LightAccumulate","light_accumulate_min_texels":"LightAccumulateMin",
+    "gpu_vertex_cache":"Vbo","gpu_classic_mesh":"GpuMesh",
+    "classic_mesh_parallel_min":"MeshMin","mesh_job_min_us":"MeshJobUs","classic_mesh_chunk":"MeshChunk",
+    "hud_string_cache":"HudString","text_size_cache":"TextSize","collision_parallel":"Collision",
+    "collision_min_nodes":"CollisionMin"
+}
+sources=[pathfile,trace,aabb,effect,lm,shadowcpp,rd,meshfile,framevm,
+         vita/"NerfIncomingIndex.h",vita/"NerfLightCache.h"]
+# Text measurement may live in RenderCanvas, not UFont.
+sources.append(engine/"SurrealEngine/Render/RenderCanvas.cpp")
+found={}
+for p in sources:
+    s=p.read_text()
+    def convert(m):
+        typ,name,expr=m.groups()
+        key=re.search(r'VitaConfigInt\("([^"]+)"',expr)
+        if not key or key[1] not in switches:return m.group(0)
+        k=key[1];found[k]=found.get(k,0)+1
+        return ("static const "+typ+" labBase_"+name+"="+expr+"; const "+typ+" "+name+
+                "=static_cast<"+typ+">(NerfLabSwitch::Value(NerfLabSwitch::"+switches[k]+
+                ",static_cast<int>(labBase_"+name+")));")
+    updated=re.sub(r"static const (bool|int|unsigned|size_t)\s+(\w+)\s*=\s*([^;\n]*VitaConfigInt\([^;\n]+);",convert,s)
+    if updated!=s:
+        p.write_text('#include "NerfLabSwitch.h"\n'+updated)
+for key in switches:
+    if key not in found:print("LAB optional selector not present:",key)
+for key in ("inventory_route_mode","light_exact_cache","gpu_vertex_cache","gpu_classic_mesh","light_jobs","collision_parallel"):
+    assert key in found,("required LAB selector missing",key)
+print("LAB live selectors:",found)
+# Automatic, counterbalanced profile sequence. Frame statistics are
+# real monotonic elapsed times; map reload and warm-up are excluded.
+# Quantiles use 0.5 ms bins and explicitly cap at 1024 ms. Max is exact.
+(vita/"NerfLabRunner.h").write_text(r'''#pragma once
+#include "NerfLabSwitch.h"
+#include "NerfFrameMetrics.h"
+#include "NerfSessionLog.h"
+#include "NerfCacheBudget.h"
+#include <array>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstdint>
+namespace NerfLab {
+struct Stats {
+    uint64_t n=0,us=0,peak=0,over33=0,over50=0,over100=0;
+    uint64_t tick=0,draw=0,nav=0,hud=0,gl=0,io=0,heapPeak=0;
+    std::array<uint64_t,2049> bins{};
+    void Add(uint64_t t){
+        ++n;us+=t;peak=std::max(peak,t);
+        over33+=t>33333;over50+=t>50000;over100+=t>100000;
+        ++bins[std::min<uint64_t>(2048,t/500)];
+        tick+=NerfFrameMetrics::tick;draw+=NerfFrameMetrics::draw;
+        nav+=NerfFrameMetrics::nav;hud+=NerfFrameMetrics::postRender;
+        gl+=NerfFrameMetrics::glWait;
+        if(n%120==1)heapPeak=std::max(heapPeak,uint64_t(mallinfo().uordblks));
+    }
+    double P(unsigned percent)const{
+        if(!n)return 0;
+        const uint64_t target=(n*percent+99)/100;
+        uint64_t seen=0;
+        for(size_t i=0;i<bins.size();++i){
+            seen+=bins[i];if(seen>=target)return double(i)*0.5;
+        }
+        return 1024.0;
+    }
+};
+inline Stats stats;
+inline int phase=0,active=0;
+inline bool started=false,done=false,measuring=false;
+inline uint64_t phaseBegin=0,last=0,checkpoint=0;
+inline constexpr const char* Csv=VITA_DATA_ROOT "/lab-results.csv";
+inline int Seconds(){static const int n=std::clamp(VitaConfigInt("lab_seconds",240),30,1800);return n;}
+inline int Warm(){static const int n=std::clamp(VitaConfigInt("lab_warmup_seconds",20),5,120);return n;}
+inline int Rounds(){static const int n=std::clamp(VitaConfigInt("lab_rounds",2),1,4);return n;}
+inline void Report(bool final){
+    if(!stats.n || !stats.us)return;
+    const double fps=double(stats.n)*1000000.0/double(stats.us);
+    const double mean=double(stats.us)/stats.n/1000.0;
+    const double pct33=100.0*stats.over33/stats.n;
+    char line[768];
+    std::snprintf(line,sizeof(line),
+        "phase=%d profile=%s final=%d frames=%llu seconds=%.3f fps=%.3f mean_ms=%.3f p50_ms=%.2f p95_ms=%.2f p99_ms=%.2f max_ms=%.3f over33_pct=%.3f over50=%llu over100=%llu tick_ms=%.3f draw_ms=%.3f nav_ms=%.3f hud_ms=%.3f gl_wait_ms=%.3f heap_peak=%llu",
+        phase+1,NerfLabSwitch::Names[active],int(final),(unsigned long long)stats.n,
+        double(stats.us)/1000000.,fps,mean,stats.P(50),stats.P(95),stats.P(99),double(stats.peak)/1000.,pct33,
+        (unsigned long long)stats.over50,(unsigned long long)stats.over100,
+        double(stats.tick)/stats.n/1000.,double(stats.draw)/stats.n/1000.,double(stats.nav)/stats.n/1000.,
+        double(stats.hud)/stats.n/1000.,double(stats.gl)/stats.n/1000.,(unsigned long long)stats.heapPeak);
+    NerfSessionLog::Write("LAB_RESULT",line,true);
+    if(final)if(FILE* f=std::fopen(Csv,"a")){
+        std::fprintf(f,"%d,%d,%s,%llu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%llu\n",
+            phase+1,phase/NerfLabSwitch::Count+1,NerfLabSwitch::Names[active],
+            (unsigned long long)stats.n,double(stats.us)/1000000.,fps,mean,stats.P(50),stats.P(95),stats.P(99),
+            double(stats.peak)/1000.,pct33,(unsigned long long)stats.over50,(unsigned long long)stats.over100,
+            double(stats.tick)/stats.n/1000.,double(stats.draw)/stats.n/1000.,double(stats.nav)/stats.n/1000.,
+            double(stats.hud)/stats.n/1000.,double(stats.gl)/stats.n/1000.,(unsigned long long)stats.heapPeak);
+        std::fclose(f);
+    }
+}
+template<class Reload> bool Start(Reload reload){
+    if(phase>=NerfLabSwitch::Count*Rounds()){
+        done=true;NerfSessionLog::Write("LAB","COMPLETE",true);return false;
+    }
+    const int index=phase%NerfLabSwitch::Count;
+    active=(phase/NerfLabSwitch::Count)%2?NerfLabSwitch::Count-1-index:index;
+    NerfLabSwitch::profile.store(active,std::memory_order_relaxed);
+    stats=Stats{};measuring=false;last=0;checkpoint=0;
+    NerfSessionLog::Write("LAB","START phase="+std::to_string(phase+1)+
+        " of="+std::to_string(NerfLabSwitch::Count*Rounds())+" profile="+NerfLabSwitch::Names[active]+
+        " warmup_s="+std::to_string(Warm())+" measure_s="+std::to_string(Seconds()),true);
+    std::srand(12345u+unsigned(phase/NerfLabSwitch::Count));
+    reload();
+    phaseBegin=NerfFrameMetrics::Now();
+    return true;
+}
+template<class Reload> bool Step(bool correctMap,Reload reload){
+    static const bool enabled=VitaConfigInt("lab_autorun",1)!=0;
+    if(!enabled)return true;
+    if(done)return false;
+    if(!started){
+        started=true;
+        std::remove(VITA_DATA_ROOT "/lab-results-prev.csv");
+        std::rename(Csv,VITA_DATA_ROOT "/lab-results-prev.csv");
+        if(FILE* f=std::fopen(Csv,"w")){
+            std::fputs("phase,round,profile,frames,seconds,fps,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,over33_pct,over50_count,over100_count,tick_ms,draw_ms,nav_ms,hud_ms,gl_wait_ms,heap_peak_bytes\n",f);
+            std::fclose(f);
+        }
+        return Start(reload);
+    }
+    if(!correctMap){
+        NerfSessionLog::Write("LAB","map changed unexpectedly; retrying current phase",true);
+        return Start(reload);
+    }
+    const uint64_t now=NerfFrameMetrics::Now();
+    const uint64_t warm=uint64_t(Warm())*1000000;
+    if(now-phaseBegin<warm){last=now;return true;}
+    if(!measuring){
+        measuring=true;last=now;checkpoint=now;
+        NerfSessionLog::Write("LAB","MEASURE phase="+std::to_string(phase+1),true);return true;
+    }
+    if(last && now>last)stats.Add(now-last);
+    last=now;
+    if(stats.us>=uint64_t(Seconds())*1000000){
+        Report(true);++phase;return Start(reload);
+    }
+    if(now-checkpoint>=30000000){Report(false);checkpoint=now;}
+    return true;
+}
+}
+''')
+replace(loop,'#include "NerfHudWarm.h"','#include "NerfHudWarm.h"\n#include "NerfLabRunner.h"')
+replace(loop,"        NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs);",
+    '''        if(!NerfLab::Step(LevelPackage && LevelPackage->GetPackageName().ToString()=="PM-Amateur",[&](){
+            ClientTravelInfo.TravelType=ETravelType::TRAVEL_Absolute;
+            LoadMap(UnrealURL("PM-Amateur.nrf?Game=NerfI.DeathMatchGame?Name=Player1?Class=NerfKids.Ted?team=0?Difficulty=1"),{});
+            LoginPlayer();
+            CalcTimeElapsed();
+        })){quit=true;break;}
+        NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs);''')
+# Verify the switch isolates baseline and individual toggles on host.
+replace(test,'#include "NerfShadowBlur.h"','#include "NerfShadowBlur.h"\n#include "NerfLabSwitch.h"')
+replace(test,"    return 0;\n}",'''    using namespace NerfLabSwitch;
+    profile.store(0);assert(Value(Routes,1)==1 && Value(Vbo,1)==1);
+    profile.store(1);assert(Value(Routes,1)==0 && Value(Vbo,1)==1);
+    profile.store(8);assert(Value(Vbo,1)==0 && Value(Routes,1)==1);
+    profile.store(13);assert(Value(LightJobMin,768)==256 && Value(MeshMin,64)==32);
+    profile.store(0);assert(Value(LightJobMin,768)==768);
+    return 0;
+}''')
+print("LAB01: separate app NERFLAB01, separate data directory, 14 live profiles, 2 counterbalanced rounds, automatic map resets and CSV.")
