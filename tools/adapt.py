@@ -3294,15 +3294,7 @@ replace(loop,'if(LevelPackage->GetPackageName().ToString()=="PM-Amateur") {',
                 NerfSessionLog::Write("ASSET","bot classes prewarmed="+std::to_string(loaded)+
                     " us="+std::to_string(sceKernelGetSystemTimeWide()-begin),true);
             }''')
-# Preserve exact original tie handling. Avoid a full sort if the best
-# endpoint is unique; equal minimum distances use the original sort.
-replace(pathfile,"\tstd::sort(stepEnds.begin(), stepEnds.end(), [&](size_t a, size_t b) { return steps[a].distance < steps[b].distance; });",
-    """    auto lessEnd=[&](size_t a,size_t b){return steps[a].distance<steps[b].distance;};
-    const auto best=std::min_element(stepEnds.begin(),stepEnds.end(),lessEnd);
-    unsigned tied=0;
-    for(auto idx:stepEnds)if(steps[idx].distance==steps[*best].distance)++tied;
-    if(tied==1)std::iter_swap(stepEnds.begin(),best);
-    else std::sort(stepEnds.begin(),stepEnds.end(),lessEnd);""")
+# Keep the earlier B19 exact endpoint minimum/tie optimization unchanged.
 # Experimental persistent VBOs for EXACT repeated programmable vertex
 # payloads. Opt-in until verified on real hardware; dynamic poses fall
 # back to B22/B25 client arrays. Every resource operation is ordered on
