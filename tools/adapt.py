@@ -3799,3 +3799,117 @@ replace(main,'#include "NerfAssetPrefetch.h"','#include "NerfAssetPrefetch.h"\n#
 replace(main,'NerfSessionLog::Write("SESSION","END engine_status="+std::to_string(status),true);',
     'NerfHudWarm::Save();\n    NerfSessionLog::Write("SESSION","END engine_status="+std::to_string(status),true);')
 print("B27: bounded numeric distance cache, preallocated worker solver and exact-cache host tests.")
+
+
+# B27 graphics: independent guarded VBO trial. The normal programmable
+# shader and client-array path stay available if the VBO path fails.
+cfg.write_text(cfg.read_text().replace("gpu_vertex_cache=0","gpu_vertex_cache=1")+"light_accumulate_jobs=1\nlight_accumulate_min_texels=4096\n")
+replace(rd,"static unsigned nerfVboNext=0;",
+    """static unsigned nerfVboNext=0,nerfVboGoodDraws=0;
+static bool nerfVboDisabled=false,nerfVboTrial=false,nerfVboChecked=false;
+static const char* nerfVboMarker=VITA_DATA_ROOT "/vbo-B27-trial.pending";
+static bool NerfBeginVboTrial(){
+    if(nerfVboDisabled)return false;
+    if(nerfVboChecked)return true;
+    nerfVboChecked=true;
+    if(FILE* f=std::fopen(nerfVboMarker,"r")){
+        std::fclose(f);nerfVboDisabled=true;
+        NerfSessionLog::Write("GPU_VBO","previous unfinished VBO trial; client arrays retained",true);
+        return false;
+    }
+    FILE* f=std::fopen(nerfVboMarker,"w");
+    if(!f){nerfVboDisabled=true;return false;}
+    std::fputs("pending\\n",f);
+    if(std::fclose(f)!=0){nerfVboDisabled=true;return false;}
+    nerfVboTrial=true;
+    NerfSessionLog::Write("GPU_VBO","begin isolated VBO trial",true);
+    return true;
+}
+static void NerfVboFailure(GLenum error){
+    nerfVboDisabled=true;
+    NerfSessionLog::Write("GPU_VBO","fallback to client arrays error="+std::to_string(error),true);
+    // Keep the marker: this optional path stays disabled next startup.
+}""")
+replace(rd,"    static const bool enabled=VitaConfigInt(\"gpu_vertex_cache\",0)!=0;",
+    "    static const bool enabled=VitaConfigInt(\"gpu_vertex_cache\",1)!=0;")
+replace(rd,"if(!enabled || p.count<24 || size_t(p.count)*sizeof(NerfGpuVertex)>256u*1024)return 0;",
+    "if(!enabled || nerfVboDisabled || p.count<24 || size_t(p.count)*sizeof(NerfGpuVertex)>256u*1024)return 0;")
+replace(rd,"        if(!e.vbo){\n            glGenBuffers(1,&e.vbo);",
+    """        if(!e.vbo){
+            if(!NerfBeginVboTrial())return 0;
+            glGenBuffers(1,&e.vbo);
+            if(!e.vbo){NerfVboFailure(glGetError());return 0;}""")
+replace(rd,"if(error!=GL_NO_ERROR){glDeleteBuffers(1,&e.vbo);e.vbo=0;}",
+    "if(error!=GL_NO_ERROR){glDeleteBuffers(1,&e.vbo);e.vbo=0;NerfVboFailure(error);}")
+replace(rd,"    const GLenum error=glGetError();\n    for(unsigned i=0;i<5;++i) glDisableVertexAttribArray(i);",
+    """    GLenum error=glGetError();
+    if(vbo && error!=GL_NO_ERROR){
+        NerfVboFailure(error);
+        glBindBuffer(GL_ARRAY_BUFFER,0);
+        for(unsigned i=0;i<5;++i)
+            glVertexAttribPointer(i,i==4?2:3,GL_FLOAT,GL_FALSE,sizeof(NerfGpuVertex),streams[i]);
+        glDrawArrays(GL_TRIANGLES,0,p.count);
+        error=glGetError();
+    } else if(vbo && nerfVboTrial && ++nerfVboGoodDraws>=64){
+        glFinish();
+        const GLenum finishError=glGetError();
+        if(finishError==GL_NO_ERROR){
+            const int rc=std::remove(nerfVboMarker);
+            if(rc==0)nerfVboTrial=false;
+            NerfSessionLog::Write("GPU_VBO","confirmed successful VBO draws="+std::to_string(nerfVboGoodDraws)+
+                " marker_result="+std::to_string(rc),true);
+        }else NerfVboFailure(finishError);
+    }
+    for(unsigned i=0;i<5;++i) glDisableVertexAttribArray(i);""")
+# Confirm successful VBO use on clean shutdown as well; don't clear
+# failed trials. This remains a separate guard from GL submit and Cg.
+replace(rd,"static void NerfClearGpuVertexCache() {\n    for(auto& e:nerfVbo){",
+    """static void NerfClearGpuVertexCache() {
+    if(nerfVboTrial && !nerfVboDisabled && nerfVboGoodDraws){
+        glFinish();
+        if(glGetError()==GL_NO_ERROR)std::remove(nerfVboMarker);
+    }
+    for(auto& e:nerfVbo){""")
+# Further improve CPU lightmap accumulation. The GPU path still needs a
+# render-to-texture atlas redesign, so retain the exact scalar/NEON
+# arithmetic and distribute only independent texel ranges for large
+# surfaces. No workers touch UActor or GL state.
+replace(lm,'#include "VitaConfig.h"','#include "VitaConfig.h"\n#include "VitaJobs.h"')
+replace(lm,"int size = width * height;\n\n#ifdef USE_SSE2",
+    """int size = width * height;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    static const bool lightJobs=VitaConfigInt("light_accumulate_jobs",1)!=0;
+    static const bool useNeon=VitaConfigInt("light_neon_accumulate",1)!=0;
+    static const int threshold=std::clamp(VitaConfigInt("light_accumulate_min_texels",4096),1024,32768);
+    if(lightJobs && size>=threshold && !VitaJobs::asyncActive){
+        struct Job {const float* src;float* dst;int n;float r,g,b;bool neon;};
+        Job job{src,dest,size,lightcolorR,lightcolorG,lightcolorB,useNeon};
+        VitaJobs::Run([](void* raw,int part){
+            auto& j=*static_cast<Job*>(raw);
+            const int begin=(j.n*part/3)&~3;
+            const int end=part==2?j.n:((j.n*(part+1)/3)&~3);
+            const float* s=j.src+begin;float* d=j.dst+3*begin;
+            int i=begin;
+            if(j.neon){
+                const float32x4_t one=vdupq_n_f32(1.f);
+                for(;i+4<=end;i+=4,s+=4,d+=12){
+                    const auto v=vld1q_f32(s);
+                    auto rgb=vld3q_f32(d);
+                    const auto r=vmulq_n_f32(v,j.r),g=vmulq_n_f32(v,j.g),b=vmulq_n_f32(v,j.b);
+                    rgb.val[0]=vaddq_f32(rgb.val[0],vbslq_f32(vcleq_f32(r,one),r,one));
+                    rgb.val[1]=vaddq_f32(rgb.val[1],vbslq_f32(vcleq_f32(g,one),g,one));
+                    rgb.val[2]=vaddq_f32(rgb.val[2],vbslq_f32(vcleq_f32(b,one),b,one));
+                    vst3q_f32(d,rgb);
+                }
+            }
+            for(;i<end;++i,++s,d+=3){
+                const float r=*s*j.r,g=*s*j.g,b=*s*j.b;
+                d[0]+=r<=1.f?r:1.f;d[1]+=g<=1.f?g:1.f;d[2]+=b<=1.f?b:1.f;
+            }
+        },&job,3);
+        return;
+    }
+#endif
+
+#ifdef USE_SSE2""")
+print("B27: independently guarded persistent VBO trial and large lightmap NEON accumulation on shared workers.")
