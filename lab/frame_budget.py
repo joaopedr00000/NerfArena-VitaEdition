@@ -7,7 +7,7 @@ import statistics
 from pathlib import Path
 
 AVERAGE = re.compile(r"frame (\d+), per frame: engine ([\d.]+) ms, picture ([\d.]+) ms .*?present ([\d.]+) ms")
-EXACT = re.compile(r"B(?:12|13|14|15|16|17|18) lab: frame=(\d+) n=(\d+) p99_ms=([\d.]+) max_ms=([\d.]+) over_33ms=(\d+) jobs_main=(\d+) jobs_worker1=(\d+) jobs_worker2=(\d+)")
+EXACT = re.compile(r"B(?:12|13|14|15|16|17|18|19) lab: frame=(\d+) n=(\d+) p99_ms=([\d.]+) max_ms=([\d.]+) over_33ms=(\d+) jobs_main=(\d+) jobs_worker1=(\d+) jobs_worker2=(\d+)")
 MAP_START = re.compile(r"LoadMap ([^ :]+): start:")
 BOT = re.compile(r"(\S+) auto startup begin")
 
