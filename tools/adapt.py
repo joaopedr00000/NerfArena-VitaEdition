@@ -2184,3 +2184,154 @@ src=gcfile.read_text()
 src,n=re.subn(r"(void GC::VitaFree\(const std::vector<GCObject\*>& objects\)[^\n]*\n\{)",r"\1\n    NerfFrameMetrics::Scope perf(NerfFrameMetrics::gc);",src,count=1)
 assert n==1
 gcfile.write_text(src)
+
+
+# B22 GPU-first trial. Keep fixed-function rendering for materials that
+# the programmable path cannot represent exactly. No reduction in resolution.
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B21.cfg","render-B22.cfg")
+        .replace("workload-B21.pending","workload-B22.pending")
+        .replace("gpu-B19-trial.pending","gpu-B22-trial.pending"))
+cfg.write_text(cfg.read_text().replace("gpu_classic_mesh=0","gpu_classic_mesh=1")+"shader_prewarm=1\n")
+replace(main,"nerfvita B21: main started","nerfvita B22: main started")
+replace(main,"B21 profile: ux0:data/nerfvita/render-B22.cfg","B22 profile: ux0:data/nerfvita/render-B22.cfg")
+h=vita/"NerfSessionLog.h"
+h.write_text(h.read_text().replace("B21-ActionPlan","B22-GPU-First"))
+# Must run before vglInit; namespace cache by pinned library/options.
+# The fixed-function pipeline also uses its own vitaGL internal shaders.
+replace(main,"\tInstallBundledFiles();",'''\tconst char* shaderCache=VITA_DATA_ROOT "/shader_cache";
+    sceIoMkdir(shaderCache,0777);
+    sceIoMkdir(VITA_DATA_ROOT "/shader_cache/ee07531-gpu1",0777);
+    vglSetShaderCachePath(VITA_DATA_ROOT "/shader_cache/ee07531-gpu1");
+    NerfSessionLog::Write("GPU","vitaGL ee07531 shader_cache=1 vertex_layout_cache=1 wvp_gpu=1",true);
+    InstallBundledFiles();''')
+# Add an ordered custom command to the frame queue. Packet and vertex
+# payload are copied into its existing lifetime-managed frame arenas.
+replace(queue,"OpDrawArrays, OpDrawElements16, OpSwap","OpDrawArrays, OpDrawElements16, OpSwap, OpCustom")
+replace(queue,"\t\tconst void* p;\n\t};","\t\tconst void* p;\n        void (*custom)(const void*) = nullptr;\n\t};") if False else None
+replace(queue,"uint32_t i[7];\n\t\tconst void* p;","uint32_t i[7];\n\t\tconst void* p;\n        void (*custom)(const void*) = nullptr;")
+replace(queue,"\t\t// The end of a frame: wait for the thread", """        void Custom(void (*fn)(const void*),const void* packet,size_t bytes) {
+            if (!threaded) { fn(packet); return; }
+            const void* payload=Keep(packet,bytes);
+            Cmd& c=Add(OpCustom);
+            c.custom=fn;c.p=payload;
+        }
+        // The end of a frame: wait for the thread""")
+replace(queue,"\t\t\t\tcase OpSwap:","\t\t\t\tcase OpCustom: c.custom(c.p); break;\n\t\t\t\tcase OpSwap:")
+replace(vdevice_h,"bool nerfShaderTried=false,nerfShaderFailed=false;","""bool nerfShaderTried=false,nerfShaderFailed=false;
+    std::atomic<bool> nerfDrawFailed{false};
+    int nerfSampler=-1;""")
+# Direct shader compilation/linking only before the worker is started.
+# Never compile in the middle of a queued frame.
+replace(rd,"\tgl = new VitaGL::Queue();","""\tgl = new VitaGL::Queue();
+    if (VitaConfigInt("gpu_classic_mesh",1) && VitaConfigInt("shader_prewarm",1)) {
+        const auto begin=sceKernelGetSystemTimeWide();
+        const bool ok=NerfInitShader();
+        NerfSessionLog::Write("GPU","prewarm_ok="+std::to_string(ok)+
+            " us="+std::to_string(sceKernelGetSystemTimeWide()-begin),true);
+    }""")
+# Use native Cg shader enums, not the optional GLSL translation path.
+replace(rd,"GLuint vs=compile(GL_VERTEX_SHADER,nerfClassicVS),fs=compile(GL_FRAGMENT_SHADER,nerfClassicFS);",
+    "GLuint vs=compile(GL_CG_VERTEX_SHADER_EXT,nerfClassicVS),fs=compile(GL_CG_FRAGMENT_SHADER_EXT,nerfClassicFS);")
+s=rd.read_text().replace("kind==GL_VERTEX_SHADER?","kind==GL_CG_VERTEX_SHADER_EXT?")
+s=s.replace('const GLint texLoc=glGetUniformLocation(nerfProgram,"tex");','const GLint texLoc=glGetUniformLocation(nerfProgram,"tex"); nerfSampler=texLoc;')
+# When shader prewarm is disabled, retain the original serial-only lazy
+# initialization; never race the GL worker's context.
+s=s.replace("if(!enabled || !settings.drawMeshes || gl->Threaded() || !columnMajor || light.NumFogBalls!=0 ||",
+    """if(nerfDrawFailed.load(std::memory_order_acquire)) nerfShaderFailed=true;
+    if(!enabled || !settings.drawMeshes || (gl->Threaded() && !nerfShaderTried) || !columnMajor || light.NumFogBalls!=0 ||""")
+s=s.replace("if(nerfShaderFailed || (flags&","if(nerfDrawFailed.load(std::memory_order_acquire)) nerfShaderFailed=true;\n    if(nerfShaderFailed || (flags&",1)
+a=s.index("void VitaRenderDevice::NerfFlushGpu()")
+b=s.index("void VitaRenderDevice::NerfGpuEnd()",a)
+s=s[:a]+r'''
+namespace {
+struct NerfGpuPacket {
+    GLuint program;
+    int locations[9],sampler;
+    float object[16],view[16],projection[16],normal[9],anim[4],ambient[4],lights[32],colors[32],material[4];
+    const NerfGpuVertex* vertices;
+    GLsizei count;
+    std::atomic<bool>* failed;
+};
+static void NerfExecuteGpuPacket(const void* raw) {
+    const auto& p=*static_cast<const NerfGpuPacket*>(raw);
+    static bool first=true;
+    if(first) NerfGpuStage("first queued programmable draw");
+    glUseProgram(p.program);
+    glUniformMatrix4fv(p.locations[0],1,GL_FALSE,p.object);
+    glUniformMatrix4fv(p.locations[1],1,GL_FALSE,p.view);
+    glUniformMatrix4fv(p.locations[2],1,GL_FALSE,p.projection);
+    glUniformMatrix3fv(p.locations[3],1,GL_FALSE,p.normal);
+    glUniform4fv(p.locations[4],1,p.anim);
+    glUniform4fv(p.locations[5],1,p.ambient);
+    glUniform4fv(p.locations[6],8,p.lights);
+    glUniform4fv(p.locations[7],8,p.colors);
+    glUniform4fv(p.locations[8],1,p.material);
+    glUniform1i(p.sampler,0);
+    const auto* v=p.vertices;
+    const void* attrs[]={v->p0,v->p1,v->n0,v->n1,v->n1,v->uv};
+    // Five streams: both positions, both normals, UV.
+    const void* streams[]={v->p0,v->p1,v->n0,v->n1,v->uv};
+    (void)attrs;
+    for(unsigned i=0;i<5;++i) {
+        glEnableVertexAttribArray(i);
+        glVertexAttribPointer(i,i==4?2:3,GL_FLOAT,GL_FALSE,sizeof(NerfGpuVertex),streams[i]);
+    }
+    glDrawArrays(GL_TRIANGLES,0,p.count);
+    const GLenum error=glGetError();
+    for(unsigned i=0;i<5;++i) glDisableVertexAttribArray(i);
+    glUseProgram(0);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);
+    if(first) { NerfGpuStage("first programmable draw returned"); first=false; }
+    if(error!=GL_NO_ERROR) {
+        p.failed->store(true,std::memory_order_release);
+        NerfSessionLog::Write("GPU","programmable draw error="+std::to_string(error)+"; subsequent meshes fallback",true);
+    }
+}
+}
+void VitaRenderDevice::NerfFlushGpu()
+{
+    if(nerfVertices.empty()) return;
+    BindTexture(*nerfTexture,!!(nerfFlags&PF_NoSmooth),false);
+    SetBlend(BlendNone,false);
+    SetDepthMask((KeyFlags(nerfFlags)&KeyOcclude)!=0);
+    gl->BindArrayBuffer(0);curArrayBuffer=0;
+    NerfGpuPacket p{};
+    p.program=nerfProgram;p.sampler=nerfSampler;
+    std::memcpy(p.locations,nerfUniforms,sizeof(p.locations));
+    std::memcpy(p.object,nerfObject,sizeof(p.object));
+    std::memcpy(p.view,modelViewMatrix,sizeof(p.view));
+    std::memcpy(p.projection,projectionMatrix,sizeof(p.projection));
+    std::memcpy(p.normal,nerfNormal,sizeof(p.normal));
+    std::memcpy(p.anim,nerfAnim,sizeof(p.anim));
+    std::memcpy(p.ambient,nerfAmbient,sizeof(p.ambient));
+    std::memcpy(p.lights,nerfLights,sizeof(p.lights));
+    std::memcpy(p.colors,nerfColors,sizeof(p.colors));
+    p.material[0]=(nerfFlags&PF_Unlit)?1.f:0.f;
+    p.material[1]=(nerfFlags&PF_TwoSided)?1.f:0.f;
+    p.material[2]=settings.exposure/100.f;
+    p.count=GLsizei(nerfVertices.size());
+    p.vertices=static_cast<const NerfGpuVertex*>(gl->Keep(nerfVertices.data(),nerfVertices.size()*sizeof(NerfGpuVertex)));
+    p.failed=&nerfDrawFailed;
+    gl->Custom(&NerfExecuteGpuPacket,&p,sizeof(p));
+    ++statDraws;++nerfGpuDraws;
+    ResetStateCache();curArrayBuffer=0;
+    nerfVertices.clear();nerfTexture=nullptr;
+}
+'''+s[b:]
+# Program lifetime includes any already submitted frame. Drain the worker
+# before deleting the program (unsubmitted final-frame commands are discarded).
+s=s.replace("if(nerfProgram) glDeleteProgram(nerfProgram);","gl->WaitIdle();\n    if(nerfProgram) glDeleteProgram(nerfProgram);",1)
+# Shader compile guard remains independent; GL fallback no longer disables
+# visibility trials for this GPU-first revision.
+s=s.replace('setenv("RCFG_parallel_vis","0",1);','')
+s=s.replace("GL and BSP serial fallback","GL serial fallback (BSP auto independent)")
+rd.write_text(s)
+# Ensure explicit atomic declarations are available independently of includes.
+vdevice_h.write_text('#include <atomic>\n'+vdevice_h.read_text())
+# Align SFO identity with actual executable without changing TITLE_ID.
+replace(cmake,'"Nerf Arena Blast B19"','"Nerf Arena Blast B22"')
+replace(cmake,'"00.19"','"00.22"')
+print("B22 GPU-first: ordered programmable GL queue packets, native Cg prewarm, persistent shader cache and version identity.")
