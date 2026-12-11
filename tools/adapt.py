@@ -2061,7 +2061,7 @@ replace(rd,"funcs.size() && i < 24","funcs.size() && i < 10")
 #include "NerfSessionLog.h"
 #include <cstdint>
 namespace NerfFrameMetrics {
-inline uint64_t frame=0,start=0,nav=0,navCalls=0,glWait=0,audio=0,tick=0,draw=0,input=0,ioBytes=0,ioUs=0;
+inline uint64_t frame=0,start=0,nav=0,navCalls=0,glWait=0,audio=0,tick=0,draw=0,input=0,gc=0,ioBytes=0,ioUs=0;
 inline unsigned navDepth=0;
 inline uint64_t Now(){return sceKernelGetSystemTimeWide();}
 struct Scope {
@@ -2091,12 +2091,13 @@ inline void Begin(uint64_t bytes,uint64_t micros) {
                 " input_us="+std::to_string(input)+" outside_us="+std::to_string(other)+
                 " nav_inclusive_us="+std::to_string(nav)+" nav_calls="+std::to_string(navCalls)+
                 " nav_over_budget="+std::to_string(budget && nav>budget)+
-                " gl_wait_in_draw_us="+std::to_string(glWait)+
+                " gl_wait_us="+std::to_string(glWait)+
+                " gc_inclusive_us="+std::to_string(gc)+
                 " file_read_bytes="+std::to_string(bytes>=ioBytes?bytes-ioBytes:0)+
                 " file_read_us="+std::to_string(micros>=ioUs?micros-ioUs:0));
         }
     }
-    ++frame;start=now;nav=navCalls=glWait=audio=tick=draw=input=0;
+    ++frame;start=now;nav=navCalls=glWait=audio=tick=draw=input=gc=0;
     ioBytes=bytes;ioUs=micros;
 }
 }
@@ -2106,9 +2107,9 @@ replace(loop,"float realTimeElapsed = CalcTimeElapsed();","""uint64_t nerfReadBy
         VitaFileCounters(nerfReadBytes,nerfReadUs);
         NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs);
         float realTimeElapsed = CalcTimeElapsed();""")
-replace(loop,"{ VITA_TIMER(LevelTick); Level->Tick(levelElapsed, m_GamePaused); }","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::tick); VITA_TIMER(LevelTick); Level->Tick(levelElapsed, m_GamePaused); }")
-replace(loop,"{ VITA_TIMER(Audio); UpdateAudio(); }","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::audio); VITA_TIMER(Audio); UpdateAudio(); }")
-replace(loop,"{ VITA_TIMER(DrawGame); render->DrawGame(levelElapsed); }","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::draw); VITA_TIMER(DrawGame); render->DrawGame(levelElapsed); }")
+replace(loop,"VITA_TIMER(LevelTick);","NerfFrameMetrics::Scope perf(NerfFrameMetrics::tick); VITA_TIMER(LevelTick);")
+replace(loop,"VITA_TIMER(Audio);","NerfFrameMetrics::Scope perf(NerfFrameMetrics::audio); VITA_TIMER(Audio);")
+replace(loop,"VITA_TIMER(DrawGame);","NerfFrameMetrics::Scope perf(NerfFrameMetrics::draw); VITA_TIMER(DrawGame);")
 replace(loop,"UpdateInput(realTimeElapsed);","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::input); UpdateInput(realTimeElapsed); }")
 # The actual GL queue wait is measured separately (nested in draw).
 replace(queue,"#include <psp2/kernel/threadmgr.h>","#include <psp2/kernel/threadmgr.h>\n#include \"NerfFrameMetrics.h\"")
@@ -2172,3 +2173,14 @@ h=vita/"NerfSessionLog.h"
 h.write_text(h.read_text().replace("B20-Performance-Log2","B21-ActionPlan"))
 replace(main,"nerfvita B20: main started","nerfvita B21: main started")
 print("B21 action plan: benchmark modes, mesh thresholds, inclusive nav budget, frame/I-O/audio/GL timing, numeric string cache and isolated crash guard.")
+
+
+# GC collection and explicit Vita map release: timings are inclusive
+# and are not added to the disjoint frame section totals.
+gcfile=engine/"SurrealEngine/GC/GC.cpp"
+replace(gcfile,'#include "Precomp.h"','#include "Precomp.h"\n#include "NerfFrameMetrics.h"')
+replace(gcfile,"void GC::Collect()\n{","void GC::Collect()\n{\n    NerfFrameMetrics::Scope perf(NerfFrameMetrics::gc);")
+src=gcfile.read_text()
+src,n=re.subn(r"(void GC::VitaFree\(const std::vector<GCObject\*>& objects\)[^\n]*\n\{)",r"\1\n    NerfFrameMetrics::Scope perf(NerfFrameMetrics::gc);",src,count=1)
+assert n==1
+gcfile.write_text(src)
