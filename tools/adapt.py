@@ -2385,3 +2385,222 @@ replace(main,"NerfSessionLog::Begin();",'''NerfSessionLog::Begin();
 replace(rd,'#include "NerfSessionLog.h"','#include "NerfSessionLog.h"\n#include "NerfMemoryBudget.h"')
 replace(rd,'Viewport->MakeGLContextCurrent();','Viewport->MakeGLContextCurrent();\n    NerfMemoryBudget::Report("after_graphics_context");')
 print("B23: native extended memory ATTRIBUTE2=12, 256 MiB newlib heap, budget telemetry, B22 renderer unchanged.")
+
+
+# B24: retain useful asset bytes in extended RAM and reuse workspaces.
+# Existing B22 GPU shaders, gameplay, capunlocker and resolution are kept.
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B23.cfg","render-B24.cfg")
+        .replace("workload-B23.pending","workload-B24.pending")
+        .replace("gpu-B23-trial.pending","gpu-B24-trial.pending"))
+replace(main,"nerfvita B23: main started","nerfvita B24: main started")
+replace(main,"B23 profile: ux0:data/nerfvita/render-B24.cfg","B24 profile: ux0:data/nerfvita/render-B24.cfg")
+h=vita/"NerfSessionLog.h"
+h.write_text(h.read_text().replace("B23-ExtendedMemory","B24-AdaptiveCache"))
+replace(cmake,'"Nerf Arena Blast B23"','"Nerf Arena Blast B24"')
+replace(cmake,'"00.23"','"00.24"')
+cfg.write_text(cfg.read_text()+"adaptive_memory=1\nheap_reserve_mb=64\npackage_cache_mb=56\npackage_retain_mb=24\nasset_prefetch=1\nasset_prefetch_mb=8\nadaptive_gpu_cache=1\ntexture_cache_max_mb=40\natlas_cache_max_pages=4\nmesh_scratch_reuse=1\nnav_scratch_reuse=1\n")
+# Shared policy: allocation checks are made on the engine thread, not in
+# the per-vertex/per-node hot loops. Never count GPU memory as heap.
+(vita/"NerfCacheBudget.h").write_text(r'''#pragma once
+#include "VitaConfig.h"
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <malloc.h>
+extern "C" int _newlib_heap_size_user;
+namespace NerfCacheBudget {
+inline constexpr size_t MiB=1024u*1024u;
+inline bool Enabled(){static const bool on=VitaConfigInt("adaptive_memory",1)!=0;return on;}
+inline size_t Reserve(){static const size_t n=size_t(std::clamp(VitaConfigInt("heap_reserve_mb",64),48,128))*MiB;return n;}
+inline size_t Headroom(){
+    const auto m=mallinfo();
+    const int64_t free=int64_t(_newlib_heap_size_user)-int64_t(m.uordblks);
+    return free>0?size_t(free):0;
+}
+inline size_t Allowance(){const auto free=Headroom(),keep=Reserve();return free>keep?free-keep:0;}
+inline bool CanAllocate(size_t bytes){return bytes<=Allowance();}
+inline size_t PackageLimit(){static const size_t n=size_t(std::clamp(VitaConfigInt("package_cache_mb",56),8,64))*MiB;return Enabled()?n:40*MiB;}
+inline size_t RetainLimit(){static const size_t n=size_t(std::clamp(VitaConfigInt("package_retain_mb",24),0,40))*MiB;return Enabled()?n:0;}
+}
+''')
+# A single low-priority, bounded raw-byte prefetch. The worker does no
+# engine, GC, audio or GL operations and cannot mutate package objects.
+# Exact length and name are checked on adoption. No network content.
+(vita/"NerfAssetPrefetch.h").write_text(r'''#pragma once
+#include "NerfCacheBudget.h"
+#include "NerfSessionLog.h"
+#include <atomic>
+#include <vector>
+#include <string>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/threadmgr.h>
+namespace NerfAssetPrefetch {
+enum { Idle, Reading, Ready, Failed, Taken };
+inline std::atomic<int> state{Idle};
+inline std::string path;
+inline SceIoStat original{};
+inline std::vector<uint8_t>* buffer=nullptr;
+inline int Worker(SceSize,void*) {
+    SceUID fd=sceIoOpen(path.c_str(),SCE_O_RDONLY,0);
+    size_t pos=0;
+    if(fd>=0) {
+        while(pos<buffer->size()){
+            const int n=sceIoRead(fd,buffer->data()+pos,std::min<size_t>(128*1024,buffer->size()-pos));
+            if(n<=0)break;
+            pos+=size_t(n);
+        }
+        sceIoClose(fd);
+    }
+    SceIoStat after{};
+    const bool same=sceIoGetstat(path.c_str(),&after)>=0 && after.st_size==original.st_size
+        && std::memcmp(&after.st_mtime,&original.st_mtime,sizeof(after.st_mtime))==0;
+    state.store(same && pos==buffer->size()?Ready:Failed,std::memory_order_release);
+    return 0;
+}
+inline void Start(const std::string& game) {
+    static const bool enabled=VitaConfigInt("asset_prefetch",1)!=0;
+    static const size_t limit=size_t(std::clamp(VitaConfigInt("asset_prefetch_mb",8),0,16))*NerfCacheBudget::MiB;
+    if(!enabled || !NerfCacheBudget::Enabled() || state.load()!=Idle)return;
+    // Package proven by the original game's WarBots class names. Missing
+    // or differently named package is an ordinary, harmless cache miss.
+    path=game+"/System/WarBots.u";
+    if(sceIoGetstat(path.c_str(),&original)<0 || original.st_size<=0 ||
+       uint64_t(original.st_size)>limit || !NerfCacheBudget::CanAllocate(size_t(original.st_size))) {
+        NerfSessionLog::Write("ASSET","WarBots prefetch skipped: missing, size or reserve");
+        return;
+    }
+    try {buffer=new std::vector<uint8_t>(size_t(original.st_size));}
+    catch (...) {return;}
+    state.store(Reading,std::memory_order_release);
+    SceUID id=sceKernelCreateThread("nerf_asset_io",Worker,160,32*1024,0,SCE_KERNEL_CPU_MASK_USER_1,nullptr);
+    if(id<0 || sceKernelStartThread(id,0,nullptr)<0) {
+        if(id>=0)sceKernelDeleteThread(id);
+        delete buffer;buffer=nullptr;state.store(Failed);
+        return;
+    }
+    NerfSessionLog::Write("ASSET","WarBots asynchronous read scheduled bytes="+std::to_string(original.st_size));
+}
+inline bool Take(const std::string& filename,std::vector<uint8_t>& out) {
+    if(state.load(std::memory_order_acquire)!=Ready || filename!=path || !buffer)return false;
+    SceIoStat current{};
+    if(sceIoGetstat(filename.c_str(),&current)<0 || current.st_size!=original.st_size ||
+       std::memcmp(&current.st_mtime,&original.st_mtime,sizeof(current.st_mtime))!=0)return false;
+    out.swap(*buffer);delete buffer;buffer=nullptr;state.store(Taken);
+    NerfSessionLog::Write("ASSET","WarBots prefetch hit bytes="+std::to_string(out.size()));
+    return true;
+}
+inline void Trim() {
+    const int s=state.load(std::memory_order_acquire);
+    if(buffer && (s==Failed || (s==Ready && NerfCacheBudget::Allowance()==0))){
+        delete buffer;buffer=nullptr;state.store(Taken);
+    }
+}
+}
+''')
+# Include independently of Precomp.h. The same inline globals are shared
+# by the executable's main, engine file layer and renderer.
+p=vita/"NerfAssetPrefetch.h"
+p.write_text(p.read_text().replace("#include <atomic>","#include <atomic>\n#include <cstring>\n#include <psp2/kernel/cpu.h>"))
+replace(main,'#include "NerfMemoryBudget.h"','#include "NerfMemoryBudget.h"\n#include "NerfAssetPrefetch.h"')
+replace(main,'Log(("game: " + gameFolder).c_str());','Log(("game: " + gameFolder).c_str());\n    NerfAssetPrefetch::Start(gameFolder);')
+filecpp=engine/"SurrealEngine/Utils/File.cpp"
+replace(filecpp,"#ifdef __vita__ // vita-fileread\n","#ifdef __vita__ // vita-fileread\n#include \"NerfCacheBudget.h\"\n#include \"NerfAssetPrefetch.h\"\n")
+replace(filecpp,"FileImpl(FILE* handle, bool readOnly = false, bool writeBuffered = false) : handle(handle), cached(readOnly), buffered(writeBuffered)",
+    "FileImpl(FILE* handle, bool readOnly = false, bool writeBuffered = false, const std::string& filename = {}) : handle(handle), cached(readOnly), buffered(writeBuffered)")
+replace(filecpp,"openFiles.push_back(this);","""openFiles.push_back(this);
+            if (NerfAssetPrefetch::Take(filename,whole)) {
+                slurpedNow+=whole.size();
+                wholeTried=true;
+                fileSize=whole.size();
+            }""")
+replace(filecpp,"std::make_shared<FileImpl>(handle, true);","std::make_shared<FileImpl>(handle, true, false, filename);")
+replace(filecpp,"static constexpr int64_t SlurpMaxFile = 20 * 1024 * 1024;","static constexpr int64_t SlurpMaxFile = 24 * 1024 * 1024;")
+replace(filecpp,"if (slurpedNow + (size_t)length > SlurpMaxTotal || free < length + 72 * 1024 * 1024)",
+    "if (slurpedNow + (size_t)length > NerfCacheBudget::PackageLimit() || free < length + (int64_t)NerfCacheBudget::Reserve())")
+# Retain existing whole-file buffers only at the engine's original safe
+# map-load release boundary. Never trim a live reader from another thread.
+replace(filecpp,"""\tfor (FileImpl* file : FileImpl::openFiles)
+\t\tfile->ReleaseMemory();""","""    size_t retained=0;
+    const size_t limit=std::min(NerfCacheBudget::RetainLimit(),
+        NerfCacheBudget::Allowance()+FileImpl::slurpedNow);
+    for (FileImpl* file : FileImpl::openFiles) {
+        const size_t n=file->whole.size();
+        if(n && retained+n<=limit && NerfCacheBudget::Headroom()>=NerfCacheBudget::Reserve()) {
+            retained+=n;
+            continue;
+        }
+        file->ReleaseMemory();
+        file->wholeTried=false;
+        file->scattered=0;
+    }
+    NerfAssetPrefetch::Trim();
+    NerfSessionLog::Write("CACHE","package_retained_bytes="+std::to_string(retained)+
+        " heap_headroom_bytes="+std::to_string(NerfCacheBudget::Headroom()));""")
+# Use real vitaGL allocator telemetry for the GPU budget, independently
+# of the newlib heap. Retain baseline caps if there is no proven spare pool.
+replace(rd,'#include "NerfMemoryBudget.h"','#include "NerfMemoryBudget.h"\n#include "NerfCacheBudget.h"')
+replace(rd,"const size_t budget = (size_t)settings.textureBudgetMb * 1024 * 1024;", """size_t budget = (size_t)settings.textureBudgetMb * 1024 * 1024;
+    static const bool adaptive=VitaConfigInt("adaptive_gpu_cache",1)!=0;
+    static const size_t maximum=size_t(std::clamp(VitaConfigInt("texture_cache_max_mb",40),24,64))*1048576;
+    // Lock/Unlock run on the engine thread; the previous GL frame can
+    // still be submitted. Query allocator counters only once it is idle.
+    static size_t selected=0;
+    if(adaptive && (!selected || frameCount%120==0)) {
+        gl->WaitIdle();
+        const size_t spare=vglMemFree(VGL_MEM_VRAM);
+        const size_t reserve=12u*1048576;
+        const size_t extra=spare>reserve?spare-reserve:0;
+        selected=std::min(std::max(maximum,budget),std::max(budget,textureBytes+extra));
+        if(spare<reserve) selected=budget;
+        NerfSessionLog::Write("CACHE","texture_budget_bytes="+std::to_string(selected)+
+            " vram_free_bytes="+std::to_string(spare)+
+            " heap_headroom_bytes="+std::to_string(NerfCacheBudget::Headroom()));
+    }
+    if(adaptive && selected)budget=selected;""")
+# Additional atlas pages are allocated lazily, only when the first two
+# fill. Keep a VRAM reserve; do not increase geometry/texture quality.
+replace(rd,"if ((int)atlasPages.size() < settings.atlasPages)",
+    """const int basePages=settings.atlasPages;
+            static const int maxPages=std::clamp(VitaConfigInt("atlas_cache_max_pages",4),2,8);
+            int pageLimit=basePages;
+            if(VitaConfigInt("adaptive_gpu_cache",1) && (int)atlasPages.size()>=basePages) {
+                gl->WaitIdle();
+                if(vglMemFree(VGL_MEM_VRAM)>16u*1048576)pageLimit=std::max(basePages,maxPages);
+            }
+            if ((int)atlasPages.size() < pageLimit)""")
+# Reuse allocated geometry scratch across draws. Both draw methods have
+# distinct local types and buffers; clear logical elements every draw so
+# no cached actor pose/lighting survives incorrectly.
+src=meshfile.read_text()
+assert src.count("std::vector<NerfVertex> cache(count);")==2
+src=src.replace("std::vector<NerfVertex> cache(count);","""static const bool reuseScratch=VitaConfigInt("mesh_scratch_reuse",1)!=0;
+    static thread_local std::vector<NerfVertex> scratchCache;
+    std::vector<NerfVertex> localCache;
+    auto& cache=reuseScratch?scratchCache:localCache;
+    cache.clear();cache.resize(count);""")
+meshfile.write_text(src)
+# Exact read-only navigation walk: hoist stable pawn properties. Reuse
+# closest-node scan storage but preserve original ordering and all traces.
+src=pathfile.read_text()
+a=src.index("UPawn::FindPathToEndPoint(")
+b=src.index("void UPawn::ClearPaths()",a)
+body=src[a:b]
+body=body.replace("if ((start->bPlayerOnly() && !bIsPlayer()))","const bool isPlayer=bIsPlayer();\n    if ((start->bPlayerOnly() && !isPlayer))",1)
+body=body.replace("endActor->bPlayerOnly() && !bIsPlayer()","endActor->bPlayerOnly() && !isPlayer")
+src=src[:a]+body+src[b:]
+src=src.replace("std::vector<std::pair<UNavigationPoint*, float>> navPoints;",
+    """static const bool reuse=VitaConfigInt("nav_scratch_reuse",1)!=0;
+    static thread_local std::vector<std::pair<UNavigationPoint*,float>> scratch;
+    std::vector<std::pair<UNavigationPoint*,float>> local;
+    auto& navPoints=reuse?scratch:local;
+    navPoints.clear();""",1)
+pathfile.write_text(src)
+# Audio is already buffered in OpenAL, and MP2/MP3 decoding is async in
+# the upstream port. Keep that path; no duplicate float PCM allocation.
+# Explicitly log enabled resource modes and the reserved heap.
+replace(main,'NerfMemoryBudget::Report("before_renderer");',
+    '''NerfMemoryBudget::Report("before_renderer");
+    NerfSessionLog::Write("CACHE","adaptive resource cache; heap reserve=64 MiB default; no network transport enabled",true);''')
+print("B24: adaptive heap/package retention, bounded asynchronous bot-package prefetch, measured VRAM cache/atlas budget, reusable geometry and navigation scratch.")
