@@ -1783,3 +1783,43 @@ replace(queue, """\t\t\tif (thread < 0)
             }
             nerfThreadId=thread;""")
 print("B20: tested optional CPU3 GL affinity with standard-core fallback and startup cleanup.")
+
+
+# B20 diagnostic identity: do not reuse B19 log filenames or allow
+# old diagnostic files to masquerade as a current session.
+# Keep SFO version/title ID and packaging unchanged for this test.
+for p in (main, loop, inp):
+    src=p.read_text()
+    for name in ("vita-main","nerf","frame-trace","input"):
+        src=src.replace("/"+name+"-B19.log","/"+name+"-B20.log")
+        src=src.replace("/"+name+"-B19-prev.log","/"+name+"-B20-prev.log")
+    p.write_text(src)
+replace(main, 'nerfvita B19: main started', 'nerfvita B20: main started')
+replace(main, 'Log("B19 profile: ux0:data/nerfvita/render-B20.cfg");', 'Log("B20 profile: ux0:data/nerfvita/render-B20.cfg");')
+# Independent, closed-at-each-step log around CPU3 and GL startup.
+# Only written during startup, never per frame. Preserve B19 logs
+# for the current comparison; the cleanup policy is unchanged.
+replace(main, 'Log("B20 profile: ux0:data/nerfvita/render-B20.cfg");', '''Log("B20 profile: ux0:data/nerfvita/render-B20.cfg");
+    std::remove(VITA_DATA_ROOT "/cpu3-B20-prev.log");
+    std::rename(VITA_DATA_ROOT "/cpu3-B20.log", VITA_DATA_ROOT "/cpu3-B20-prev.log");
+    if (FILE* f=std::fopen(VITA_DATA_ROOT "/cpu3-B20.log","w")) {
+        std::fprintf(f,"B20 boot %s %s unix=%lld\\n",__DATE__,__TIME__,(long long)std::time(nullptr));
+        std::fclose(f);
+    }''')
+replace(rd, "static int NerfCore3Probe(SceSize, void*) {", '''static void NerfCpu3Stage(const char* stage, int result=0) {
+    if (FILE* f=std::fopen(VITA_DATA_ROOT "/cpu3-B20.log","a")) {
+        std::fprintf(f,"%s result=%d\\n",stage,result);
+        std::fclose(f);
+    }
+}
+static int NerfCore3Probe(SceSize, void*) {''')
+replace(rd, 'if (!VitaConfigInt("capunlocker_auto",1)) {', '''NerfCpu3Stage("probe_enter");
+    if (!VitaConfigInt("capunlocker_auto",1)) {
+        NerfCpu3Stage("disabled");''')
+replace(rd, 'if (thread<0) {\n        LogMessage("B20 CPU3:', 'NerfCpu3Stage("probe_create",thread);\n    if (thread<0) {\n        LogMessage("B20 CPU3:')
+replace(rd, 'const int started=sceKernelStartThread(thread,0,nullptr);', 'const int started=sceKernelStartThread(thread,0,nullptr);\n    NerfCpu3Stage("probe_start",started);')
+replace(rd, 'const int waited=sceKernelWaitThreadEnd(thread,&actual,&timeout);', 'const int waited=sceKernelWaitThreadEnd(thread,&actual,&timeout);\n    NerfCpu3Stage("probe_wait",waited);\n    NerfCpu3Stage("probe_actual_cpu",actual);')
+replace(rd, 'bool started=gl->Start(settings.glThreadPriority,mask);', 'NerfCpu3Stage("gl_start_requested_core",settings.glThreadCore);\n        bool started=gl->Start(settings.glThreadPriority,mask);\n        NerfCpu3Stage("gl_start_result",started?1:0);')
+replace(rd, 'started=gl->Start(settings.glThreadPriority,fallbackMask);', 'started=gl->Start(settings.glThreadPriority,fallbackMask);\n            NerfCpu3Stage("gl_fallback_result",started?1:0);')
+replace(rd, 'LogMessage("B19 workload: previous trial interrupted; GL and BSP serial fallback");', 'LogMessage("B19 workload: previous trial interrupted; GL and BSP serial fallback");\n            NerfCpu3Stage("serial_fallback_pending_marker");')
+print("B20: independent versioned logs and durable CPU3 startup checkpoints.")
