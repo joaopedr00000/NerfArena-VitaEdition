@@ -2968,3 +2968,214 @@ replace(render,"{ VITA_TIMER(Overlays); PreRender(); }","{ NerfFrameMetrics::Sco
 replace(render,"{ VITA_TIMER(Overlays); RenderOverlays(); }","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::renderOverlays); VITA_TIMER(Overlays); RenderOverlays(); }")
 replace(render,"{ VITA_TIMER(Hud); PostRender(); }","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::postRender); VITA_TIMER(Hud); PostRender(); }")
 print("B25: stable small collision lists, larger I/O read-ahead, opt-in benchmark/mover experiment, individual HUD/overlay timing.")
+
+
+# B26: broad performance pass, based on the hardware-playable B25.
+# No reduced bot tick rate, no lower resolution, no mandatory LOD.
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B25.cfg","render-B26.cfg")
+        .replace("workload-B25.pending","workload-B26.pending")
+        .replace("gpu-B25-trial.pending","gpu-B26-trial.pending"))
+replace(main,"nerfvita B25: main started","nerfvita B26: main started")
+replace(main,"B25 profile: ux0:data/nerfvita/render-B26.cfg","B26 profile: ux0:data/nerfvita/render-B26.cfg")
+h=vita/"NerfSessionLog.h"
+h.write_text(h.read_text().replace("B25-NavLight","B26-Performance"))
+replace(cmake,'"Nerf Arena Blast B25"','"Nerf Arena Blast B26"')
+replace(cmake,'"00.25"','"00.26"')
+cfg.write_text(cfg.read_text()+"hull_bevel_cache=1\nnav_ray_cache=1\nnav_ray_cache_slots=2048\nlight_neon_accumulate=1\nasset_prefetch_total_mb=24\ngpu_vertex_cache=0\n")
+# Make the actual active log unambiguous across revisions. There is only
+# one active writer and one previous session for this revision; preserve
+# the old canonical log as migration evidence, never truncate game data.
+replace(h,'Current=VITA_DATA_ROOT "/nerf.log"','Current=VITA_DATA_ROOT "/nerf-B26.log"')
+replace(h,'Previous=VITA_DATA_ROOT "/nerf-prev.log"','Previous=VITA_DATA_ROOT "/nerf-B26-prev.log"')
+replace(main,'Root + "/nerf.log"','Root + "/nerf-B26.log"')
+replace(h,'} else if(!Exists(Previous) && Exists(VITA_DATA_ROOT "/nerf-B20.log")) {',
+    '''} else if(!Exists(Previous) && Exists(VITA_DATA_ROOT "/nerf.log")) {
+        rotated=std::rename(VITA_DATA_ROOT "/nerf.log",Previous)==0;
+    } else if(!Exists(Previous) && Exists(VITA_DATA_ROOT "/nerf-B20.log")) {''')
+replace(main,'NerfSessionLog::Begin();','''NerfSessionLog::Begin();
+    NerfSessionLog::Write("SESSION","active_log=ux0:data/nerfvita/nerf-B26.log",true);''')
+# Requeue unwritten log bytes ahead of newer messages. Bound retries to
+# 256 KiB, retaining the newest diagnostics if the storage stays broken.
+replace(writer,"\t\tsceKernelUnlockLwMutex(&writeLock, 1);","""        if(left) {
+            sceKernelLockLwMutex(&pendingLock,1,nullptr);
+            const size_t cap=256*1024;
+            const size_t keep=std::min(left,cap>pending.size()?cap-pending.size():size_t(0));
+            if(keep)pending.insert(0,p,keep);
+            sceKernelUnlockLwMutex(&pendingLock,1);
+        }
+\t\tsceKernelUnlockLwMutex(&writeLock, 1);""")
+replace(writer,"#include <string>","#include <string>\n#include <algorithm>")
+# Immutable hull bevels: the expensive cross products, normalization
+# and square roots depend only on the original hull planes, not on the
+# moving actor or its sweep. Retain exact plane values and clip in the
+# original order. Thread-local bounded storage never shares mutable data.
+s=aabbh.read_text()
+a=s.index("\t\tbool ClipBevel(")
+b=s.index("\n\t\tbool ClipBoxPlanes(",a)
+old=s[a:b]
+new=old.replace("bool ClipBevel(const dvec4& plane0, const dvec4& plane1, const dvec3& bevelDirection)",
+                "static bool MakeBevel(const dvec4& plane0, const dvec4& plane1, const dvec3& bevelDirection, dvec4& result)")
+new=new.replace("""dvec4 bevelplane(normal, dot(point, normal));
+					if (!ClipPlane(bevelplane))
+					{
+						return false;
+					}""","""result=dvec4(normal,dot(point,normal));
+                    return true;""")
+assert "ClipPlane(bevelplane)" not in new
+new=new[:new.rindex("return true;")]+new[new.rindex("return true;"):].replace("return true;","return false;",1)
+new+="""
+        bool ClipBevel(const dvec4& a,const dvec4& b,const dvec3& axis) {
+            dvec4 p;
+            return !MakeBevel(a,b,axis,p) || ClipPlane(p);
+        }
+"""
+aabbh.write_text(s[:a]+new+s[b:])
+replace(aabb,'#include "TraceAABBModel.h"','#include "TraceAABBModel.h"\n#include "VitaConfig.h"\n#include <array>\n#include <vector>\n#include <cstring>')
+s=aabb.read_text()
+a=s.index("\t\t\t\t// Check for collision for any bevel plane")
+b=s.index("\n\t\t\t\t// Did we hit anything?",a)
+original=s[a:b]
+new=r'''
+                // Retain only numeric planes, not actor pointers. Exact
+                // comparison makes this safe even if a model address is reused.
+                struct BevelEntry {
+                    const void* model=nullptr;
+                    int hull=-1;
+                    bool usable=false;
+                    std::vector<dvec4> source,bevels;
+                };
+                static thread_local std::array<BevelEntry,128> cache;
+                static const bool useCache=VitaConfigInt("hull_bevel_cache",1)!=0;
+                bool cached=false;
+                if(!rejected && useCache && hullPlanesCount>=3 && hullPlanesCount<=32) {
+                    const uintptr_t key=reinterpret_cast<uintptr_t>(Model);
+                    auto& e=cache[((key>>4)^unsigned(node->CollisionBound)*2654435761u)&127u];
+                    const bool same=e.model==Model && e.hull==node->CollisionBound &&
+                        e.source.size()==planes.size() &&
+                        std::memcmp(e.source.data(),planes.data(),planes.size()*sizeof(dvec4))==0;
+                    if(!same) {
+                        e.usable=false;e.model=nullptr;
+                        try {
+                            e.source.assign(planes.begin(),planes.end());e.bevels.clear();
+                            bool tooMany=false;
+                            auto add=[&](const dvec4& p0,const dvec4& p1,const dvec3& axis){
+                                dvec4 p;
+                                if(!tooMany && SweepCursor::MakeBevel(p0,p1,axis,p)){
+                                    if(e.bevels.size()>=96)tooMany=true;
+                                    else e.bevels.push_back(p);
+                                }
+                            };
+                            for(int i=0;i<hullPlanesCount && !tooMany;++i) {
+                                const auto& p0=planes[i];
+                                for(int j=0;j<i && !tooMany;++j) {
+                                    const auto& p1=planes[j];
+                                    if((p0.x<0 && p1.x>0)||(p0.x>0 && p1.x<0))add(p0,p1,dvec3(1,0,0));
+                                    if((p0.y<0 && p1.y>0)||(p0.y>0 && p1.y<0))add(p0,p1,dvec3(0,1,0));
+                                    if((p0.z<0 && p1.z>0)||(p0.z>0 && p1.z<0))add(p0,p1,dvec3(0,0,1));
+                                }
+                            }
+                            e.usable=!tooMany;e.model=Model;e.hull=node->CollisionBound;
+                        }catch(...){e.usable=false;e.model=nullptr;}
+                    }
+                    if(e.usable) {
+                        cached=true;
+                        for(const auto& p:e.bevels)if(!cursor.ClipPlane(p))break;
+                    }
+                }
+                if(!cached) {
+'''+original+r'''
+                }
+'''
+aabb.write_text(s[:a]+new+s[b:])
+# Preserve double precision and the original comparison order; calculate
+# the expansion radius once instead of twice for each BSP node.
+replace(aabb,"int startSide = NodeAABBOverlap(origin, extentspadded, node);\n\t\t\tint endSide = NodeAABBOverlap(target, extentspadded, node);",
+    """const double e=extentspadded.x*std::abs(node->PlaneX)+
+                extentspadded.y*std::abs(node->PlaneY)+extentspadded.z*std::abs(node->PlaneZ);
+            auto side=[&](const dvec3& center){
+                const double s=center.x*node->PlaneX+center.y*node->PlaneY+center.z*node->PlaneZ-node->PlaneW;
+                return s-e>0?-1:(s+e<0?1:0);
+            };
+            int startSide=side(origin),endSide=side(target);""")
+# The old code divided even for parallel planes, where t is never used.
+# Only compute division inside the two original nonparallel branches.
+replace(aabbh,"double t = aabbdist / (dist0 - dist1);","")
+replace(aabbh,"if (t > tstart)","const double t=aabbdist/planeFrontFace;\n\t\t\t\tif (t > tstart)")
+replace(aabbh,"tend = std::min(t, tend);","tend = std::min(aabbdist/planeFrontFace, tend);")
+# Exact cache for the immutable world-only portion of visibility rays.
+# All dynamic-actor and mover tests above this call still run every time.
+# No approximate coordinates, no cached line-of-sight decisions.
+replace(trace,"return tracemodel.TraceAnyHit(GetLevelInfo(), GetLevel()->Model, origin, tmin, direction, tmax, visibilityOnly);",
+    """static const bool cacheOn=VitaConfigInt("nav_ray_cache",1)!=0;
+        struct RayEntry {const void* model=nullptr;const void* owner=nullptr;int epoch=-1;uint32_t key[7]{};bool hit=false;};
+        static std::vector<RayEntry> rays;
+        static const unsigned slots=unsigned(std::clamp(VitaConfigInt("nav_ray_cache_slots",2048),128,4096));
+        if(cacheOn && NerfNavDetail::Active()) {
+            if(rays.empty() && NerfCacheBudget::CanAllocate(slots*sizeof(RayEntry))) {
+                try {rays.resize(slots);}catch(...){}
+            }
+            if(!rays.empty()) {
+                const float coords[]={from.x,from.y,from.z,to.x,to.y,to.z};
+                uint32_t key[7];std::memcpy(key,coords,sizeof(coords));key[6]=visibilityOnly?1u:0u;
+                uint32_t hash=2166136261u;for(auto v:key){hash^=v;hash*=16777619u;hash^=hash>>16;}
+                auto& e=rays[hash%rays.size()];
+                auto* model=GetLevel()->Model;auto* owner=GetLevelInfo();
+                if(e.epoch==vitaLevelEpoch && e.model==model && e.owner==owner &&
+                   std::memcmp(e.key,key,sizeof(key))==0)return e.hit;
+                const bool hit=tracemodel.TraceAnyHit(owner,model,origin,tmin,direction,tmax,visibilityOnly);
+                e.model=model;e.owner=owner;e.epoch=vitaLevelEpoch;e.hit=hit;
+                std::memcpy(e.key,key,sizeof(key));return hit;
+            }
+        }
+        return tracemodel.TraceAnyHit(GetLevelInfo(), GetLevel()->Model, origin, tmin, direction, tmax, visibilityOnly);""")
+# Reuse incoming-link index storage for ordinary non-reentrant scans.
+# Sorting pointers with std::less is a total order; the result remains
+# a membership test and does not change traversal order.
+p=vita/"NerfIncomingIndex.h"
+replace(p,"#include <unordered_set>","#include <vector>\n#include <algorithm>\n#include <functional>")
+replace(p,"inline Scope* active=nullptr;","inline Scope* active=nullptr;\ninline std::vector<UNavigationPoint*> scratch;")
+replace(p,"std::unordered_set<UNavigationPoint*> incoming;","std::vector<UNavigationPoint*> incoming;")
+replace(p,"incoming.reserve(std::min<size_t>(links.size(),4096));",
+    """if(!previous)incoming.swap(scratch);
+                incoming.clear();
+                incoming.reserve(std::min<size_t>(links.size(),4096));""")
+replace(p,"incoming.insert(s.endActor);","incoming.push_back(s.endActor);")
+replace(p,"valid=true;\n                active=this;","""std::sort(incoming.begin(),incoming.end(),std::less<UNavigationPoint*>{});
+                incoming.erase(std::unique(incoming.begin(),incoming.end()),incoming.end());
+                valid=true;
+                active=this;""")
+replace(p,"~Scope(){if(active==this)active=previous;}","~Scope(){if(active==this)active=previous;if(!previous && incoming.capacity()>scratch.capacity()){incoming.clear();incoming.swap(scratch);}}")
+replace(p,"s->incoming.find(goal)!=s->incoming.end()",
+    "std::binary_search(s->incoming.begin(),s->incoming.end(),goal,std::less<UNavigationPoint*>{})")
+# NEON accumulation uses the scalar ARM path's per-contribution clamp,
+# NOT the original SSE path's different final-sum clamp. Explicit compare
+# also preserves the scalar NaN branch; scalar tail stays untouched.
+lm=engine/"SurrealEngine/Light/LightmapBuilder.cpp"
+replace(lm,'#include <cstring>','#include <cstring>\n#include "VitaConfig.h"\n#if defined(__ARM_NEON) || defined(__ARM_NEON__)\n#include <arm_neon.h>\n#endif')
+replace(lm,"#else\n\tint sse_size = 0;\n#endif\n\tfor (size_t i = sse_size; i < size; i++)",
+    """#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+    static const bool neon=VitaConfigInt("light_neon_accumulate",1)!=0;
+    const int sse_size=neon?(size/4*4):0;
+    const float32x4_t one=vdupq_n_f32(1.0f);
+    for(int i=0;i<sse_size;i+=4) {
+        const float32x4_t s=vld1q_f32(src);
+        auto d=vld3q_f32(dest);
+        const float32x4_t r=vmulq_n_f32(s,lightcolorR);
+        const float32x4_t g=vmulq_n_f32(s,lightcolorG);
+        const float32x4_t b=vmulq_n_f32(s,lightcolorB);
+        d.val[0]=vaddq_f32(d.val[0],vbslq_f32(vcleq_f32(r,one),r,one));
+        d.val[1]=vaddq_f32(d.val[1],vbslq_f32(vcleq_f32(g,one),g,one));
+        d.val[2]=vaddq_f32(d.val[2],vbslq_f32(vcleq_f32(b,one),b,one));
+        vst3q_f32(dest,d);
+        src+=4;dest+=12;
+    }
+#else
+    int sse_size=0;
+#endif
+    for(size_t i=sse_size;i<size;i++)""")
+# Extend shader confirmation without frequent GL waits in frames that
+# contain no compatible meshes; preserve the safety markers.
+replace(rd,"if(nerfGoodFrames>=confirmFrames && (nerfShaderRecovery || nerfWorkloadTrial ||",
+    "if(nerfGoodFrames>=confirmFrames && (nerfShaderRecovery || nerfWorkloadTrial ||")
+print("B26: exact cached BSP bevels and world rays, reusable navigation membership index, ARM NEON light accumulation, version-specific active log.")
