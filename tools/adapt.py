@@ -4611,3 +4611,94 @@ replace(p,"        Report(true);++phase;return Start(reload);",
     "        if(!Report(true)){done=true;return false;}++phase;return Start(reload);")
 cfg.write_text(cfg.read_text()+"lab_resume=1\n")
 print("LAB01: durable resume from completed phase CSV, periodic system idle tick, stop on storage failure.")
+
+
+# LAB02: robust startup, independent game files, and delayed first travel.
+# Missing assets are a likely startup failure, not a confirmed diagnosis.
+replace(cmake,'"01.00"','"01.01"')
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("LAB01-B28","LAB02-B28"))
+main.write_text(main.read_text().replace("Performance LAB01: main started","Performance LAB02: main started"))
+replace(main,'#include <psp2/io/stat.h>','#include <psp2/io/stat.h>\n#include <psp2/io/dirent.h>')
+replace(main,"\t// Files the VPK brings along",r'''
+    // Stage a private copy of the user's own installed assets. Never
+    // rename or modify the normal game's files. Preserve any lab files
+    // already present, and reject incomplete new copies.
+    bool LabCopyTree(const std::string& from,const std::string& to,int depth=0)
+    {
+        if(depth>16)return false;
+        sceIoMkdir(to.c_str(),0777);
+        const SceUID dir=sceIoDopen(from.c_str());
+        if(dir<0)return false;
+        bool ok=true;
+        SceIoDirent entry{};
+        int rc=0;
+        while(ok && (rc=sceIoDread(dir,&entry))>0){
+            const std::string name=entry.d_name;
+            if(name=="." || name==".." || name.empty())continue;
+            if(depth==0 && (name=="Save" || name=="save" || name=="Saves" || name=="saves"))continue;
+            const std::string src=from+"/"+name,dst=to+"/"+name;
+            if(SCE_S_ISDIR(entry.d_stat.st_mode)){
+                ok=LabCopyTree(src,dst,depth+1);
+            }else if(SCE_S_ISREG(entry.d_stat.st_mode) && !FolderExists(dst)){
+                const std::string tmp=dst+".lab-copying";
+                std::remove(tmp.c_str());
+                SceIoStat check{};
+                ok=CopyFile(src,tmp) && sceIoGetstat(tmp.c_str(),&check)>=0 &&
+                   check.st_size==entry.d_stat.st_size && sceIoRename(tmp.c_str(),dst.c_str())>=0;
+                if(!ok){std::remove(tmp.c_str());Log(("LAB asset copy failed: "+dst).c_str());}
+            }
+            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+        }
+        sceIoDclose(dir);
+        return ok && rc>=0;
+    }
+    bool LabAssetsPresent(const std::string& path)
+    {
+        return (FolderExists(path+"/System/Nerf.exe") || FolderExists(path+"/System/nerf.exe")) &&
+            (FolderExists(path+"/Maps/PM-Amateur.nrf") || FolderExists(path+"/Maps/PM-Amateur.NRF")) &&
+            (FolderExists(path+"/System/Engine.u") || FolderExists(path+"/System/engine.u"));
+    }
+
+	// Files the VPK brings along''')
+replace(main,'Log(("game: " + gameFolder).c_str());',
+    '''if(!LabAssetsPresent(gameFolder)){
+        const std::string original="ux0:data/nerfvita/game";
+        Log("LAB startup: private game assets incomplete");
+        if(LabAssetsPresent(original)){
+            Log("LAB startup: staging private game assets from normal installation");
+            if(!LabCopyTree(original,gameFolder))Log("LAB startup: asset copy failed; check free storage");
+        }
+        if(!LabAssetsPresent(gameFolder)){
+            Log("LAB startup: missing Nerf.exe, Engine.u or PM-Amateur.nrf");
+            Log("LAB startup: copy the original game folder to ux0:data/nerflab/game");
+            VitaLogWriter::Flush();
+            return 1;
+        }
+    }
+    Log("LAB startup: required assets present");
+    Log(("game: " + gameFolder).c_str());''')
+# Avoid changing level before initial renderer/GL queue/input startup.
+# Log the exact travel boundary and catch errors from map setup.
+p=vita/"NerfLabRunner.h"
+replace(p,"    if(!started){\n        started=true;",
+    """    if(!started){
+        static const unsigned waitFrames=120;
+        if(NerfFrameMetrics::frame<waitFrames)return true;
+        started=true;
+        NerfSessionLog::Write("LAB","startup rendered 120 frames; initializing test plan",true);""")
+replace(p,"    reload();\n    phaseBegin=NerfFrameMetrics::Now();",
+    """    NerfSessionLog::Write("LAB","travel begin",true);
+    try{reload();}
+    catch(const std::exception& e){
+        NerfSessionLog::Write("LAB",std::string("travel failed: ")+e.what(),true);done=true;return false;
+    }catch(...){
+        NerfSessionLog::Write("LAB","travel failed: unknown exception",true);done=true;return false;
+    }
+    NerfSessionLog::Write("LAB","travel complete; warmup begins",true);
+    phaseBegin=NerfFrameMetrics::Now();""")
+replace(p,"#include <string>","#include <string>\n#include <exception>")
+replace(loop,'LoadMap(UnrealURL("PM-Amateur.nrf?Game=NerfI.DeathMatchGame?Name=Player1?Class=NerfKids.Ted?team=0?Difficulty=1"),{});',
+    '''LoadMap(UnrealURL(GetDefaultURL("PM-Amateur.nrf"),
+                "PM-Amateur.nrf?Game=NerfI.DeathMatchGame?Name=Player1?Class=NerfKids.Ted?team=0?Difficulty=1"),{});''')
+print("LAB02: private asset staging, explicit startup validation, delayed travel after 120 frames and durable travel checkpoints.")
