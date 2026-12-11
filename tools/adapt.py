@@ -3913,3 +3913,207 @@ replace(lm,"int size = width * height;\n\n#ifdef USE_SSE2",
 
 #ifdef USE_SSE2""")
 print("B27: independently guarded persistent VBO trial and large lightmap NEON accumulation on shared workers.")
+
+
+# B28: remove repeat lightmap work without reordering UE1 accumulation.
+# Keep original rendering as a fallback; the full GPU atlas generator
+# is intentionally not claimed by this CPU-side exact optimization.
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B27.cfg","render-B28.cfg")
+        .replace("workload-B27.pending","workload-B28.pending")
+        .replace("gpu-B27-trial.pending","gpu-B28-trial.pending")
+        .replace("vbo-B27-trial.pending","vbo-B28-trial.pending"))
+replace(main,"nerfvita B27: main started","nerfvita B28: main started")
+replace(main,"B27 profile: ux0:data/nerfvita/render-B28.cfg","B28 profile: ux0:data/nerfvita/render-B28.cfg")
+h=vita/"NerfSessionLog.h"
+h.write_text(h.read_text().replace("B27-SharedRoutes","B28-LightCache").replace("nerf-B27","nerf-B28"))
+main.write_text(main.read_text().replace("nerf-B27","nerf-B28"))
+replace(cmake,'"Nerf Arena Blast B27"','"Nerf Arena Blast B28"')
+replace(cmake,'"00.27"','"00.28"')
+cfg.write_text(cfg.read_text()+"light_exact_cache=1\nlight_cache_max_texels=4096\nshadow_fast_blur=1\ninventory_skip_unreachable=1\nvm_vector_string_cache=1\n")
+# Reuse pure illumination outputs for unchanged geometry, shadow samples,
+# normal, location, radius and effect. Light color/brightness is applied
+# afterwards in the original order, so animated color remains correct.
+# No approximate coordinate keys and no UObject retained by cache.
+(vita/"NerfLightCache.h").write_text(r'''#pragma once
+#include "NerfCacheBudget.h"
+#include "NerfSessionLog.h"
+#include <array>
+#include <vector>
+#include <cstring>
+#include <cstdint>
+#include <algorithm>
+namespace NerfLightCache {
+struct Key {int effect,n;float light[3],normal[3],radius,invRadius,invRadiusSquared;};
+struct Entry {
+    bool valid=false;
+    Key key{};
+    std::vector<float> points,shadow,result;
+};
+inline std::array<Entry,96> entries;
+inline unsigned calls=0,hits=0,stores=0;
+inline uint32_t Mix(uint32_t h,const void* p,size_t n){
+    const auto* bytes=static_cast<const unsigned char*>(p);
+    for(size_t i=0;i<n;++i)h=(h^bytes[i])*16777619u;
+    return h;
+}
+struct Scope {
+    Entry* slot=nullptr;
+    Key key{};
+    const float* points=nullptr;
+    const float* shadow=nullptr;
+    float* result=nullptr;
+    bool hit=false;
+    Scope(int effect,int n,const float* p,const float* s,float* r,
+          float lx,float ly,float lz,float nx,float ny,float nz,float rad,float inv,float inv2) {
+        static const bool on=VitaConfigInt("light_exact_cache",1)!=0;
+        static const int maxTexels=std::clamp(VitaConfigInt("light_cache_max_texels",4096),128,8192);
+        if(!on || n<32 || n>maxTexels)return;
+        key={effect,n,{lx,ly,lz},{nx,ny,nz},rad,inv,inv2};
+        points=p;shadow=s;result=r;
+        uint32_t hash=Mix(2166136261u,&key,sizeof(key));
+        for(int i:{0,n/2,n-1}){
+            hash=Mix(hash,p+i*3,3*sizeof(float));
+            hash=Mix(hash,s+i,sizeof(float));
+        }
+        slot=&entries[hash%entries.size()];
+        ++calls;
+        if(slot->valid && std::memcmp(&slot->key,&key,sizeof(key))==0 &&
+           slot->points.size()==size_t(n)*3 && slot->shadow.size()==size_t(n) &&
+           slot->result.size()==size_t(n) &&
+           std::memcmp(slot->points.data(),p,size_t(n)*3*sizeof(float))==0 &&
+           std::memcmp(slot->shadow.data(),s,size_t(n)*sizeof(float))==0) {
+            std::memcpy(r,slot->result.data(),size_t(n)*sizeof(float));
+            hit=true;++hits;
+        }
+        if(calls%2048==0)NerfSessionLog::Write("LIGHT_CACHE","calls="+std::to_string(calls)+
+            " hits="+std::to_string(hits)+" stores="+std::to_string(stores));
+    }
+    ~Scope(){
+        if(!slot || hit)return;
+        const size_t n=size_t(key.n);
+        const size_t needed=n*5*sizeof(float);
+        if(!NerfCacheBudget::CanAllocate(needed))return;
+        slot->valid=false;
+        try{
+            slot->key=key;
+            slot->points.assign(points,points+n*3);
+            slot->shadow.assign(shadow,shadow+n);
+            slot->result.assign(result,result+n);
+            slot->valid=true;++stores;
+        }catch(...){}
+    }
+};
+}
+''')
+replace(effect,'#include "VitaConfig.h"','#include "VitaConfig.h"\n#include "NerfLightCache.h"')
+replace(effect,"    const auto fn=effect<=LE_Unused?Effects[effect]:&LightEffect::NoneEffect;",
+    """    const auto fn=effect<=LE_Unused?Effects[effect]:&LightEffect::NoneEffect;
+    const bool pure=fn==&LightEffect::NoneEffect || fn==&LightEffect::NonIncidenceEffect ||
+        fn==&LightEffect::CylinderEffect || fn==&LightEffect::ShellEffect;
+    NerfLightCache::Scope exact(effect,pure?args.size:0,
+        reinterpret_cast<const float*>(args.locations),args.shadowmap,args.result,
+        args.LightLocation.x,args.LightLocation.y,args.LightLocation.z,
+        args.N.x,args.N.y,args.N.z,args.radius,args.invRadius,args.invRadiusSquared);
+    if(exact.hit)return;""")
+# Integer separable Gaussian on binary shadow samples. Original weights
+# are exact multiples of 1/8: [1 2 1;2 4 2;1 2 1]/8. All integer sums
+# fit in uint8_t; output is bit-identical even on clamped boundaries.
+shadowcpp=engine/"SurrealEngine/Light/Shadowmap.cpp"
+replace(shadowcpp,'#include "Shadowmap.h"','#include "Shadowmap.h"\n#include "VitaConfig.h"\n#include "VitaJobs.h"\n#include <vector>')
+replace(shadowcpp,"#if 1\n\t// Convert bits to floats that are easier to work with",
+    r'''#if 1
+    static const bool fast=VitaConfigInt("shadow_fast_blur",1)!=0;
+    if(fast && width>0 && height>0){
+        static thread_local std::vector<uint8_t> horizontal;
+        horizontal.resize(size_t(size));
+        const auto* bits=model->LightBits.data()+lmindex.DataOffset+lightindex*pitch*height;
+        for(int y=0;y<height;++y){
+            const uint8_t* row=bits+y*pitch;
+            auto* out=horizontal.data()+y*width;
+            auto bit=[&](int x){return unsigned((row[x>>3]>>(x&7))&1);};
+            unsigned left=bit(0),mid=left;
+            for(int x=0;x<width;++x){
+                const unsigned right=bit(std::min(x+1,width-1));
+                out[x]=uint8_t(left+2*mid+right);left=mid;mid=right;
+            }
+        }
+        struct Job{const uint8_t* src;float* dst;int w,h;};
+        Job job{horizontal.data(),pixels.data(),width,height};
+        auto run=[](void* raw,int part){
+            auto& j=*static_cast<Job*>(raw);
+            for(int y=j.h*part/3;y<j.h*(part+1)/3;++y){
+                const auto* top=j.src+std::max(0,y-1)*j.w;
+                const auto* mid=j.src+y*j.w;
+                const auto* bot=j.src+std::min(j.h-1,y+1)*j.w;
+                float* dst=j.dst+y*j.w;
+                for(int x=0;x<j.w;++x)dst[x]=float(top[x]+2*mid[x]+bot[x])*0.125f;
+            }
+        };
+        if(size>=4096 && !VitaJobs::asyncActive)VitaJobs::Run(run,&job,3);
+        else for(int part=0;part<3;++part)run(&job,part);
+        return;
+    }
+	// Convert bits to floats that are easier to work with''')
+# Keep cached world coordinates from the first repeated rebuild instead
+# of the third. Never cache a moving dynamic mover's world coordinates.
+replace(lightcpp,"if (lmtexture && !dynamicMover && ++lmtexture->VitaBuilds >= 2)",
+    "if (lmtexture && !dynamicMover && ++lmtexture->VitaBuilds >= 1)")
+# The graph already proved disconnected targets unreachable. Return the
+# same empty route and zero distance that a completed old search returns.
+# Keep fallback for invalid graph, changed pawn dimensions, unknown nodes.
+replace(pathfile,"if(d==NerfRouteSolver::Inf || d>INT32_MAX)return false;",
+    """if(d==NerfRouteSolver::Inf){
+            static const bool skip=VitaConfigInt("inventory_skip_unreachable",1)!=0;
+            if(skip && !target->bEndPoint()){path.clear();distance=0;return true;}
+            return false;
+        }
+        if(d>INT32_MAX)return false;""")
+# Avoid recomputing membership checks for navigation points whose
+# incoming-index result is known false, before expensive ActorReachable.
+# Reuse the existing scoped exact index and keep dynamic collision tests.
+s=pathfile.read_text()
+a=s.index("bool UPawn::MarkReachableNavEndPoints()")
+b=s.index("UObject* UPawn::FindPathToward",a)
+body=s[a:b]
+old="\t\t\tif (!ActorReachable(navPoint))"
+assert body.count(old)==1
+body=body.replace(old,"""            bool possible=false;
+            if(NerfIncomingIndex::Lookup(navPoint,Level()->NavigationPointList(),XLevel()->ReachSpecs,
+                CollisionRadius(),CollisionHeight(),bIsPlayer(),possible) && !possible)continue;
+"""+old)
+pathfile.write_text(s[:a]+body+s[b:])
+# Extend the learned HUD manifest without changing its existing format.
+p=vita/"NerfHudWarm.h"
+s=p.read_text().replace("learned.size()>=96","learned.size()>=192").replace("learned.size()<96","learned.size()<192")
+s=s.replace('VitaConfigInt("hud_asset_prewarm_mb",12),0,24','VitaConfigInt("hud_asset_prewarm_mb",24),0,32')
+s=s.replace('VitaConfigInt("hud_asset_prewarm_count",96),0,96','VitaConfigInt("hud_asset_prewarm_count",192),0,192')
+p.write_text(s)
+cfg.write_text(cfg.read_text().replace("hud_asset_prewarm_mb=12","hud_asset_prewarm_mb=24").replace("hud_asset_prewarm_count=96","hud_asset_prewarm_count=192"))
+# Extend exact string cache to vector and rotator conversion. Components
+# use the existing bit-keyed numeric formatter; no rounding changes.
+replace(framevm,'std::to_string(v.x) + "," + std::to_string(v.y) + "," + std::to_string(v.z)',
+    'NerfCachedNumber(v.x) + "," + NerfCachedNumber(v.y) + "," + NerfCachedNumber(v.z)')
+replace(framevm,'std::to_string(v.Pitch & 0xffff) + "," + std::to_string(v.Yaw & 0xffff) + "," + std::to_string(v.Roll & 0xffff)',
+    'NerfCachedNumber(v.Pitch & 0xffff) + "," + NerfCachedNumber(v.Yaw & 0xffff) + "," + NerfCachedNumber(v.Roll & 0xffff)')
+# Expand exact repeated-vertex VBO cache from eight to 32 bounded slots.
+# Each promoted VBO <=256 KiB; max payload 8 MiB, plus CPU copy.
+# Check a cheap fingerprint before full byte comparison.
+replace(rd,"    GLuint vbo=0;\n};\nstatic NerfVertexCacheEntry nerfVbo[8];",
+    """    GLuint vbo=0;
+    uint32_t fingerprint=0;
+};
+static NerfVertexCacheEntry nerfVbo[32];""")
+replace(rd,"    const size_t bytes=size_t(p.count)*sizeof(NerfGpuVertex);\n    for(auto& e:nerfVbo){",
+    """    const size_t bytes=size_t(p.count)*sizeof(NerfGpuVertex);
+    uint32_t fingerprint=2166136261u;
+    const auto* raw=reinterpret_cast<const uint8_t*>(p.vertices);
+    for(size_t i=0;i<bytes;i+=std::max<size_t>(1,bytes/64))fingerprint=(fingerprint^raw[i])*16777619u;
+    for(auto& e:nerfVbo){""")
+replace(rd,"if(e.data.size()!=size_t(p.count) || std::memcmp(e.data.data(),p.vertices,bytes)!=0)continue;",
+    "if(e.fingerprint!=fingerprint || e.data.size()!=size_t(p.count) || std::memcmp(e.data.data(),p.vertices,bytes)!=0)continue;")
+replace(rd,"for(unsigned i=0;i<8;++i){\n        auto& e=nerfVbo[(nerfVboNext+i)&7u];",
+    "for(unsigned i=0;i<32;++i){\n        auto& e=nerfVbo[(nerfVboNext+i)&31u];")
+replace(rd,"try{e.data.assign(p.vertices,p.vertices+p.count);}catch(...){}\n        nerfVboNext=(nerfVboNext+i+1)&7u;break;",
+    "try{e.data.assign(p.vertices,p.vertices+p.count);e.fingerprint=fingerprint;}catch(...){}\n        nerfVboNext=(nerfVboNext+i+1)&31u;break;")
+print("B28: exact per-light results, separable binary shadow blur, reachability and disconnected route shortcut, larger HUD and GPU vertex cache, VM conversions.")
