@@ -1823,3 +1823,67 @@ replace(rd, 'bool started=gl->Start(settings.glThreadPriority,mask);', 'NerfCpu3
 replace(rd, 'started=gl->Start(settings.glThreadPriority,fallbackMask);', 'started=gl->Start(settings.glThreadPriority,fallbackMask);\n            NerfCpu3Stage("gl_fallback_result",started?1:0);')
 replace(rd, 'LogMessage("B19 workload: previous trial interrupted; GL and BSP serial fallback");', 'LogMessage("B19 workload: previous trial interrupted; GL and BSP serial fallback");\n            NerfCpu3Stage("serial_fallback_pending_marker");')
 print("B20: independent versioned logs and durable CPU3 startup checkpoints.")
+
+
+# B20 performance revision: use a fresh profile and crash-guard namespace
+# for this specific trial. Existing B20 pending markers remain untouched.
+# A healthy serial recovery acknowledges its own pending marker after
+# 600 rendered frames, allowing a retry on the following launch.
+for p in (main,cfg_header,rd):
+    src=p.read_text()
+    src=src.replace("render-B20.cfg","render-B20-perf.cfg")
+    src=src.replace("workload-B20.pending","workload-B20-perf.pending")
+    p.write_text(src)
+cfg=vita/"render.cfg"
+cfg.write_text(cfg.read_text()+"input_trace=0\ncollision_job_min_us=100\n")
+replace(rd, "static bool nerfWorkloadTrial=false;", "static bool nerfWorkloadTrial=false;\nstatic bool nerfWorkloadRecovery=false;")
+replace(rd, "NerfCpu3Stage(\"serial_fallback_pending_marker\");", """NerfCpu3Stage("serial_fallback_pending_marker");
+            nerfWorkloadRecovery=true;
+            // Probe the core independently even when GL must stay serial.
+            (void)NerfCore3Available();""")
+replace(rd, "    frameCount++;", """    frameCount++;
+    if (nerfWorkloadRecovery && frameCount==600) {
+        // Only a successfully rendered serial session can acknowledge
+        // this revision's interrupted trial. Never clear a live GL trial.
+        const int cleared=std::remove(nerfWorkloadMarker);
+        NerfCpu3Stage("serial_recovery_600_frames",cleared);
+        nerfWorkloadRecovery=false;
+    }""")
+# Avoid frequent synchronous filesystem traffic in the native input path.
+# The initial controller result remains logged. Full tracing is opt-in.
+replace(inp, "void trace(const char* what,int a,int b,int c,int d) {",
+    """void trace(const char* what,int a,int b,int c,int d) {
+    static const bool traceInput=VitaConfigInt("input_trace",0)!=0;
+    if(!traceInput && std::strcmp(what,"native-init")!=0) return;""")
+replace(inp, "#include <cstdio>", "#include <cstdio>\n#include <cstring>")
+replace(loop, 'if (!VitaConfigInt("frame_trace",0) || nerfFrame > 12) return;', '''static const bool traceFrames=VitaConfigInt("frame_trace",0)!=0;
+        if (!traceFrames || nerfFrame > 12) return;''')
+# One world sweep has just one job. Wake one rotating worker rather than
+# two; FinishAsync still helps and joins exactly as before.
+replace(jobs, "for(int i=0;i<Workers;++i) sceKernelSignalSema(semaphores[(first+i)%Workers],1);",
+    "for(int i=0;i<std::min(count,int(Workers));++i) sceKernelSignalSema(semaphores[(first+i)%Workers],1);")
+# Adapt to measured cost rather than dispatching every tiny collision
+# solely because the map has many BSP nodes. Measure one in 16 serial
+# sweeps, and all dispatched sweeps. No change to collision results.
+replace(trace, '#include "TraceTest.h"', '#include "TraceTest.h"\n#include <psp2/kernel/processmgr.h>')
+replace(trace, "        bool failed=false;\n        CollisionHitList hits;", "        bool failed=false;\n        unsigned costUs=0;\n        bool measure=false;\n        CollisionHitList hits;")
+replace(trace, "            TraceAABBModel tracer;\n            hits=tracer.Trace(owner,model,origin,tmin,direction,tmax,extents,visibilityOnly);",
+    """            const uint64_t begin=measure?sceKernelGetProcessTimeWide():0;
+            TraceAABBModel tracer;
+            hits=tracer.Trace(owner,model,origin,tmin,direction,tmax,extents,visibilityOnly);
+            if(measure) costUs=unsigned(sceKernelGetProcessTimeWide()-begin);""")
+replace(trace, """    if(parallel && traceWorld && (radius!=0.0f || height!=0.0f) &&
+       world.model && world.model->Nodes.size()>=size_t(minNodes) && !VitaJobs::asyncActive)""",
+    """    static const unsigned minWork=unsigned(std::clamp(VitaConfigInt("collision_job_min_us",100),0,1000));
+    static unsigned estimate=0, sampleCounter=0;
+    const bool candidate=parallel && traceWorld && (radius!=0.0f || height!=0.0f) &&
+       world.model && world.model->Nodes.size()>=size_t(minNodes) && !VitaJobs::asyncActive;
+    const bool worthDispatch=candidate && (minWork==0 || estimate>=minWork);
+    world.measure=candidate && (worthDispatch || (++sampleCounter&15u)==1u);
+    if(worthDispatch)""")
+replace(trace, """            if(!dispatched || world.failed) world.Run();
+            hits.push_back(world.hits);""", """            if(!dispatched || world.failed) world.Run();
+            if(world.measure && world.costUs)
+                estimate=estimate?(estimate*7+world.costUs)/8:world.costUs;
+            hits.push_back(world.hits);""")
+print("B20 performance: fresh concurrent trial, recoverable guard, independent CPU3 probe, sparse input logging and adaptive collision jobs.")
