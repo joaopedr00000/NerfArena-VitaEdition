@@ -37,8 +37,22 @@ jobs:
             arm-vita-eabi-pkg-config --static --libs sdl2 openal libopenmpt
             cd work/flipendo/vita
             cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVITA_GAME_DEBUG=OFF -DVITA_NO_SAFE_STATICS=OFF
-            cmake --build build -j2
-            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf \) -print -exec cp {} /workspace/work/nerfvita-B19.elf \;
+            # Vita ELF metadata needs room before the next 64 KiB segment.
+            # Retry only the known converter overlap, not real C++ failures.
+            built=0
+            for pad in 40960 16384 24576 32768; do
+              cmake -S . -B build -DVITA_TEXT_PAD_BYTES="$pad"
+              if cmake --build build -j2 2>&1 | tee /workspace/work/elf-attempt-$pad.log; then
+                built=1
+                break
+              fi
+              if ! grep -Fq "segment 1 overlaps" /workspace/work/elf-attempt-$pad.log; then
+                exit 1
+              fi
+              echo "Vita ELF segment overlap with padding $pad; trying another alignment"
+            done
+            test "$built" = 1
+            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B19.elf \;
             test -s build/nerfvita.vpk
             cd build
             mv nerfvita.vpk NerfArena-Vita-B19.vpk
