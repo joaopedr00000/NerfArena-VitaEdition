@@ -2014,3 +2014,161 @@ gameapp=engine/"SurrealEngine/GameApp.cpp"
 replace(gameapp, "logfile.open(logfilename, std::ios::out | std::ios::trunc);",
     "logfile.open(logfilename, std::ios::out | std::ios::app);")
 print("Unified B20 log: nerf.log / nerf-prev.log, UTC + monotonic timestamps, commit identity and asynchronous writes.")
+
+
+# B21 action-plan experiment, driven by a single config. Keep the
+# verified serial fallback and avoid changing original script semantics.
+for p in (main,cfg_header,rd):
+    src=p.read_text().replace("render-B20-perf.cfg","render-B21.cfg").replace("workload-B20-perf.pending","workload-B21.pending")
+    p.write_text(src)
+cfg=vita/"render.cfg"
+src=cfg.read_text().replace("classic_mesh_parallel_min=256","classic_mesh_parallel_min=64").replace("mesh_job_min_us=90","mesh_job_min_us=40").replace("classic_mesh_chunk=128","classic_mesh_chunk=64")
+cfg.write_text(src+"benchmark_mode=0\nhud_string_cache=1\nnav_budget_us=6000\nslow_frame_detail=1\n")
+# Modes are mutually exclusive; all other settings remain identical.
+replace(cfg_header, "        return values;", """        const int bench=values.count("benchmark_mode")?values["benchmark_mode"]:0;
+        if(bench==1) { values["probes"]=1; values["probe_every"]=1; values["script_profile"]=1; }
+        if(bench==2) { values["classic_mesh_parallel_min"]=128; }
+        if(bench==3) { values["collision_parallel"]=0; }
+        if(bench==4) { values["hud_string_cache"]=0; }
+        if(bench==5) { values["parallel_vis"]=0; }
+        if(bench==6) { values["parallel_vis"]=1; }
+        if(bench==7) { values["classic_mesh_parallel_min"]=256; values["mesh_job_min_us"]=90; values["classic_mesh_chunk"]=128; }
+        return values;""")
+replace(main, '\tLog("B20 profile: ux0:data/nerfvita/render-B21.cfg");',
+    '''\tLog("B21 profile: ux0:data/nerfvita/render-B21.cfg");
+    NerfSessionLog::Write("BENCH","mode="+std::to_string(VitaConfigInt("benchmark_mode",0))+
+        " mesh_min="+std::to_string(VitaConfigInt("classic_mesh_parallel_min",64))+
+        " mesh_job_us="+std::to_string(VitaConfigInt("mesh_job_min_us",40))+
+        " collision_parallel="+std::to_string(VitaConfigInt("collision_parallel",1))+
+        " parallel_vis="+std::to_string(VitaConfigInt("parallel_vis",2))+
+        " hud_cache="+std::to_string(VitaConfigInt("hud_string_cache",1)),true);''')
+# One migration retry for this revision. Do not delete old crash evidence.
+# The existing B21 marker is acknowledged after 600 successful serial
+# frames; normal shutdown clears an active trial after WaitIdle/glFinish.
+# Keep auto visibility (2) as default, which tests the two paths on-device.
+# The verified parallel mode can be forced in benchmark 6.
+src=meshfile.read_text()
+assert src.count("std::max(128, parallelMin)")==2
+src=src.replace("std::max(128, parallelMin)","std::max(32, parallelMin)")
+src=src.replace('std::clamp(VitaConfigInt("classic_mesh_chunk",128),64,512)','std::clamp(VitaConfigInt("classic_mesh_chunk",64),32,512)')
+meshfile.write_text(src)
+replace(rd,"funcs.size() && i < 24","funcs.size() && i < 10")
+# Per-frame accounting with monotonic timestamps. No expensive formatting
+# unless a frame exceeds 100 ms or the nav budget is exceeded. Nav is
+# inclusive and nested scopes are suppressed to avoid double counting.
+(vita/"NerfFrameMetrics.h").write_text(r'''#pragma once
+#include "VitaConfig.h"
+#include "NerfSessionLog.h"
+#include <cstdint>
+namespace NerfFrameMetrics {
+inline uint64_t frame=0,start=0,nav=0,navCalls=0,glWait=0,audio=0,tick=0,draw=0,input=0,ioBytes=0,ioUs=0;
+inline unsigned navDepth=0;
+inline uint64_t Now(){return sceKernelGetSystemTimeWide();}
+struct Scope {
+    uint64_t& sum;
+    uint64_t begin;
+    explicit Scope(uint64_t& s):sum(s),begin(Now()){}
+    ~Scope(){sum+=Now()-begin;}
+};
+struct Nav {
+    uint64_t begin;
+    bool outer;
+    Nav():begin(Now()),outer(navDepth++==0){}
+    ~Nav(){--navDepth;if(outer){nav+=Now()-begin;++navCalls;}}
+};
+inline void Begin(uint64_t bytes,uint64_t micros) {
+    static const bool enabled=VitaConfigInt("slow_frame_detail",1)!=0;
+    static const uint64_t budget=unsigned(std::max(0,VitaConfigInt("nav_budget_us",6000)));
+    const auto now=Now();
+    if(start && enabled) {
+        const auto total=now-start;
+        if(total>=100000 || (budget && nav>budget)) {
+            const auto accounted=tick+draw+audio+input;
+            const auto other=total>accounted?total-accounted:0;
+            NerfSessionLog::Write("FRAME_DETAIL","frame="+std::to_string(frame)+
+                " total_us="+std::to_string(total)+" tick_us="+std::to_string(tick)+
+                " draw_us="+std::to_string(draw)+" audio_us="+std::to_string(audio)+
+                " input_us="+std::to_string(input)+" outside_us="+std::to_string(other)+
+                " nav_inclusive_us="+std::to_string(nav)+" nav_calls="+std::to_string(navCalls)+
+                " nav_over_budget="+std::to_string(budget && nav>budget)+
+                " gl_wait_in_draw_us="+std::to_string(glWait)+
+                " file_read_bytes="+std::to_string(bytes>=ioBytes?bytes-ioBytes:0)+
+                " file_read_us="+std::to_string(micros>=ioUs?micros-ioUs:0));
+        }
+    }
+    ++frame;start=now;nav=navCalls=glWait=audio=tick=draw=input=0;
+    ioBytes=bytes;ioUs=micros;
+}
+}
+''')
+replace(loop,'#include "NerfSessionLog.h"','#include "NerfSessionLog.h"\n#include "NerfFrameMetrics.h"\nvoid VitaFileCounters(uint64_t& bytes,uint64_t& micros);')
+replace(loop,"float realTimeElapsed = CalcTimeElapsed();","""uint64_t nerfReadBytes=0,nerfReadUs=0;
+        VitaFileCounters(nerfReadBytes,nerfReadUs);
+        NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs);
+        float realTimeElapsed = CalcTimeElapsed();""")
+replace(loop,"{ VITA_TIMER(LevelTick); Level->Tick(levelElapsed, m_GamePaused); }","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::tick); VITA_TIMER(LevelTick); Level->Tick(levelElapsed, m_GamePaused); }")
+replace(loop,"{ VITA_TIMER(Audio); UpdateAudio(); }","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::audio); VITA_TIMER(Audio); UpdateAudio(); }")
+replace(loop,"{ VITA_TIMER(DrawGame); render->DrawGame(levelElapsed); }","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::draw); VITA_TIMER(DrawGame); render->DrawGame(levelElapsed); }")
+replace(loop,"UpdateInput(realTimeElapsed);","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::input); UpdateInput(realTimeElapsed); }")
+# The actual GL queue wait is measured separately (nested in draw).
+replace(queue,"#include <psp2/kernel/threadmgr.h>","#include <psp2/kernel/threadmgr.h>\n#include \"NerfFrameMetrics.h\"")
+replace(queue,"\t\t\tWait(done);","""#ifdef __vita__
+            { NerfFrameMetrics::Scope perf(NerfFrameMetrics::glWait); Wait(done); }
+#else
+            Wait(done);
+#endif""")
+# Navigation budget is measured, not an unsafe forced interruption of
+# pathfinding or a change to bot intelligence. Attribute slow actor ticks
+# to the same real frame number as the frame detail.
+replace(pathfile,'#include "VitaConfig.h"','#include "VitaConfig.h"\n#include "NerfFrameMetrics.h"')
+for sig in (
+"UPawn::FindPathToEndPoint(UNavigationPoint* start, int maxNodes)",
+"UPawn::FindRandomDest()",
+"UPawn::FindPathTo(const vec3& aPoint, bool bSinglePath)",
+"UPawn::MarkReachableNavEndPoints()",
+"UPawn::FindPathToward(UObject* anActor, bool singlePath)",
+"UPawn::FindClosestNavPoint(vec3 location)",
+"UPawn::FindBestInventoryPath(bool predictRespawns, float& outBestWeight)",
+):
+    replace(pathfile,sig+"\n{",sig+"\n{\n    NerfFrameMetrics::Nav navScope;")
+replace(level,'#include "Precomp.h"','#include "Precomp.h"\n#include "NerfFrameMetrics.h"')
+replace(level,'"B19 TICK SPIKE level_frame=" + std::to_string(VitaProbes::nerfTickFrame)','"B21 TICK SPIKE frame=" + std::to_string(NerfFrameMetrics::frame) + " level_frame=" + std::to_string(VitaProbes::nerfTickFrame)')
+# Safe HUD optimization at the VM conversion boundary: preserve exact
+# strings (including negative zero/NaN). Cache only pure conversions.
+# Original game packages are unmodified; PostRender always executes.
+framevm=engine/"SurrealEngine/VM/Frame.cpp"
+src=framevm.read_text()
+src='#include "VitaConfig.h"\n#include <cstring>\n'+src
+anchor='case ExpressionType::ByteToString:'
+start=src.index(anchor)
+end=src.index('case ExpressionType::ObjectToString:',start)
+body=src[start:end]
+helper=r'''
+namespace {
+template<class T> std::string NerfCachedNumber(T value) {
+    static const bool enabled=VitaConfigInt("hud_string_cache",1)!=0;
+    if(!enabled) return std::to_string(value);
+    static_assert(sizeof(T)<=4,"numeric cache key");
+    uint32_t bits=0;
+    std::memcpy(&bits,&value,sizeof(T));
+    struct Slot { uint32_t key=0; bool valid=false; std::string text; };
+    static thread_local Slot slots[256];
+    auto& slot=slots[(bits^(bits>>8)^(bits>>16)^(bits>>24))&255u];
+    if(!slot.valid || slot.key!=bits) {
+        slot.key=bits;slot.text=std::to_string(value);slot.valid=true;
+    }
+    return slot.text;
+}
+}
+'''
+assert body.count("std::to_string(v)")==4
+src=src[:start]+body.replace("std::to_string(v)","NerfCachedNumber(v)")+src[end:]
+# Place helper after the precompiled header, before use.
+assert src.count('#include "Precomp.h"')==1
+src=src.replace('#include "Precomp.h"','#include "Precomp.h"\n'+helper)
+framevm.write_text(src)
+# Update session version without changing title ID, or invalidating saves.
+h=vita/"NerfSessionLog.h"
+h.write_text(h.read_text().replace("B20-Performance-Log2","B21-ActionPlan"))
+replace(main,"nerfvita B20: main started","nerfvita B21: main started")
+print("B21 action plan: benchmark modes, mesh thresholds, inclusive nav budget, frame/I-O/audio/GL timing, numeric string cache and isolated crash guard.")
