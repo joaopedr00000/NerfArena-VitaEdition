@@ -2883,3 +2883,114 @@ p.write_text(p.read_text().replace("std::hash<std::string>{}(text)&31","std::has
 replace(rd,"if(adaptive && (!selected || frameCount%120==0)) {",
     "if(adaptive && (!selected || (frameCount%120==0 && textureBytes>=selected*3/4) || frameCount%1200==0)) {")
 print("B25: graphics trial recovery/confirmation, exact static sweep cache, scoped incoming index, detailed navigation attribution, pure light effects on workers, HUD cache and kernel pool telemetry.")
+
+
+# B25 follow-up: eliminate per-hit tree allocations in collision sweeps.
+# Stable ordering and actor deduplication are identical to the original.
+replace(trace,"\tstd::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.Fraction < b.Fraction; });",
+    """    if(hits.end()-hits.begin()<=16) {
+        for(auto* it=hits.begin();it!=hits.end();++it) {
+            auto value=*it;
+            auto* pos=it;
+            while(pos!=hits.begin() && value.Fraction<(pos-1)->Fraction) {
+                *pos=*(pos-1);--pos;
+            }
+            *pos=value;
+        }
+    } else std::stable_sort(hits.begin(),hits.end(),[](const auto& a,const auto& b){return a.Fraction<b.Fraction;});""")
+replace(trace,"""\tstd::set<UActor*> seenActors;
+\tCollisionHitList uniqueHits;
+\tfor (auto& hit : hits)
+\t{
+\t\tif (hit.Actor)
+\t\t{
+\t\t\tif (seenActors.find(hit.Actor) == seenActors.end())
+\t\t\t{
+\t\t\t\tseenActors.insert(hit.Actor);
+\t\t\t\tuniqueHits.push_back(hit);
+\t\t\t}
+\t\t}
+\t\telse
+\t\t{
+\t\t\tuniqueHits.push_back(hit);
+\t\t}
+\t}""","""    CollisionHitList uniqueHits;
+    if(hits.end()-hits.begin()<=16) {
+        for(const auto& hit:hits) {
+            bool seen=false;
+            if(hit.Actor) for(const auto& old:uniqueHits) if(old.Actor==hit.Actor){seen=true;break;}
+            if(!seen)uniqueHits.push_back(hit);
+        }
+    } else {
+        std::set<UActor*> seenActors;
+        for(const auto& hit:hits) if(!hit.Actor || seenActors.insert(hit.Actor).second)uniqueHits.push_back(hit);
+    }""")
+# Retain a small bounded per-surface static shadow calculation cache is
+# already implemented by the engine; do not duplicate the entire lightmap.
+# Run remaining purely numerical lightmap output conversion on workers.
+lightcpp=engine/"SurrealEngine/Light/LightSystem_Light.cpp"
+# Only replace when the original float output loop is still in this pinned
+# engine. Upstream patches may instead select BGRA8 and perform conversion.
+# In that case no new conversion path is necessary.
+# Asset I/O read-ahead and whole-file admission with the B24 RAM reserve.
+# Cap every file's read buffer and keep the original fallback.
+replace(filecpp,"static constexpr size_t MinBlock = 8 * 1024;","static constexpr size_t MinBlock = 16 * 1024;")
+replace(filecpp,"static constexpr size_t MaxBlock = 256 * 1024;","static constexpr size_t MaxBlock = 512 * 1024;")
+replace(filecpp,"static constexpr int SlurpAfter = 48;","static constexpr int SlurpAfter = 24;")
+# Explicit opt-in benchmark setup: never modify bot count in ordinary
+# games. Verify the actual InitialBots property exists and is an integer
+# before touching it. If missing, the original game menu is the fallback.
+cfg.write_text(cfg.read_text()+"benchmark_bots=-1\nbenchmark_log_frames=120\n")
+replace(loop,'#include "NerfFrameMetrics.h"','#include "NerfFrameMetrics.h"\n#include "Packages/Engine/Actors/Brush/UMover.h"')
+replace(loop,'\t\t\tException::Throw("InitGame failed: " + error);',
+    '''\t\t\tException::Throw("InitGame failed: " + error);
+        if(LevelPackage->GetPackageName().ToString()=="PM-Amateur") {
+            static const bool fixMover=VitaConfigInt("mover19_fix",0)!=0;
+            if(fixMover) for(auto* actor:Level->Actors) {
+                if(actor && actor->Name=="Mover19" && UObject::TryCast<UMover>(actor) &&
+                   actor->InitialState()=="BumpOpenTimed") {
+                    actor->InitialState()=NameString("StandOpenTimed");
+                    NerfSessionLog::Write("BENCH","experimental Mover19 InitialState=StandOpenTimed",true);
+                }
+            }
+            static const int requested=VitaConfigInt("benchmark_bots",-1);
+            if(requested==0 || requested==2 || requested==4 || requested==8) {
+                auto* prop=GameInfo->GetMemberProperty("InitialBots");
+                if(prop && UObject::TryCast<UIntProperty>(prop)) {
+                    GameInfo->SetPropertyFromString("InitialBots",std::to_string(requested));
+                    NerfSessionLog::Write("BENCH","InitialBots requested="+std::to_string(requested)+
+                        " property="+GameInfo->GetPropertyAsString("InitialBots"),true);
+                } else NerfSessionLog::Write("BENCH","InitialBots unsupported; set bot count in game UI",true);
+            }
+        }''')
+replace(loop,"NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs);",
+    """NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs);
+        if(Level && NerfFrameMetrics::frame%120==1) {
+            static const int requested=VitaConfigInt("benchmark_bots",-1);
+            if(requested==0 || requested==2 || requested==4 || requested==8) {
+                unsigned warBots=0;
+                for(auto* actor:Level->Actors) if(actor && !actor->bDeleteMe()) {
+                    const auto name=UObject::GetUClassFullName(actor).ToString();
+                    if(name.rfind("WarBots.",0)==0)++warBots;
+                }
+                NerfSessionLog::Write("BENCH","frame="+std::to_string(NerfFrameMetrics::frame)+
+                    " requested_bots="+std::to_string(requested)+" warbots_actors="+std::to_string(warBots));
+            }
+        }""")
+# Preserve all PreRender, RenderOverlays, PostRender callbacks. Attribute
+# their individual costs rather than dropping callbacks that can update
+# the HUD or game state.
+p=vita/"NerfFrameMetrics.h"
+replace(p,"inline unsigned navDepth=0;","inline uint64_t preRender=0,renderOverlays=0,postRender=0;\ninline unsigned navDepth=0;")
+replace(p,'+" gl_wait_us="+std::to_string(glWait)+',
+    '+" pre_render_us="+std::to_string(preRender)+" overlays_us="+std::to_string(renderOverlays)+" post_render_us="+std::to_string(postRender)+\n                " gl_wait_us="+std::to_string(glWait)+') if False else None
+s=p.read_text()
+s=s.replace('" gl_wait_us="+std::to_string(glWait)+','" pre_render_us="+std::to_string(preRender)+" overlays_us="+std::to_string(renderOverlays)+" post_render_us="+std::to_string(postRender)+\n                " gl_wait_us="+std::to_string(glWait)+')
+s=s.replace("ioBytes=bytes;ioUs=micros;","preRender=renderOverlays=postRender=0;\n    ioBytes=bytes;ioUs=micros;")
+p.write_text(s)
+render=engine/"SurrealEngine/Render/RenderSubsystem.cpp"
+replace(render,'#include "RenderSubsystem.h"','#include "RenderSubsystem.h"\n#include "NerfFrameMetrics.h"')
+replace(render,"{ VITA_TIMER(Overlays); PreRender(); }","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::preRender); VITA_TIMER(Overlays); PreRender(); }")
+replace(render,"{ VITA_TIMER(Overlays); RenderOverlays(); }","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::renderOverlays); VITA_TIMER(Overlays); RenderOverlays(); }")
+replace(render,"{ VITA_TIMER(Hud); PostRender(); }","{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::postRender); VITA_TIMER(Hud); PostRender(); }")
+print("B25: stable small collision lists, larger I/O read-ahead, opt-in benchmark/mover experiment, individual HUD/overlay timing.")
