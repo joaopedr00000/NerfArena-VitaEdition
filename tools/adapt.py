@@ -3656,3 +3656,146 @@ replace(loop,'if(LevelPackage->GetPackageName().ToString()=="PM-Amateur") {',
 # Avoid persistent GPU geometry experimentation changing the validated
 # default: B26's exact-payload VBO implementation remains opt-in.
 print("B27: shared directed inventory route solver, original/verification modes, HUD export learning and bounded map-load warmup.")
+
+
+# B27 follow-up: bounded exact-key result cache. Store numeric topology,
+# not UObject pointers. Equal graphs/seeds share results across bots.
+# The solver can run on a worker while the engine scans items and calls
+# BotDesireability. All allocations happen before dispatch.
+cfg.write_text(cfg.read_text()+"inventory_route_cache=1\ninventory_route_worker=1\ninventory_worker_min_edges=2048\n")
+p=vita/"NerfRouteSolver.h"
+replace(p,"struct Edge {unsigned to; int32_t cost;};",
+    "struct Edge {unsigned to; int32_t cost; bool operator==(const Edge& e)const{return to==e.to && cost==e.cost;}};")
+s=p.read_text()
+a=s.index("inline Result Solve(")
+b=s.rindex("\n}")
+s=s[:a]+r'''
+using Q=std::pair<int64_t,unsigned>;
+inline void Prepare(Result& r,std::vector<Q>& heap,size_t nodes,size_t edges,size_t seeds){
+    r.distance.assign(nodes,Inf);r.parent.assign(nodes,-1);
+    r.visited=r.edges=0;
+    heap.clear();heap.reserve(edges+seeds);
+}
+inline void SolvePrepared(Result& r,std::vector<Q>& heap,const std::vector<unsigned>& offsets,
+    const std::vector<Edge>& edges,const std::vector<unsigned>& seeds) {
+    const size_t n=r.distance.size();
+    const std::greater<Q> cmp{};
+    auto push=[&](int64_t d,unsigned i){heap.emplace_back(d,i);std::push_heap(heap.begin(),heap.end(),cmp);};
+    for(unsigned i:seeds)if(i<n && r.distance[i]!=0){r.distance[i]=0;push(0,i);}
+    while(!heap.empty()){
+        std::pop_heap(heap.begin(),heap.end(),cmp);
+        const auto q=heap.back();heap.pop_back();
+        const unsigned u=q.second;
+        if(q.first!=r.distance[u])continue;
+        ++r.visited;
+        for(unsigned j=offsets[u];j<offsets[u+1];++j){
+            const auto e=edges[j];++r.edges;
+            if(e.to>=n || e.cost<0)continue;
+            const int64_t d=q.first+e.cost;
+            if(d<r.distance[e.to]){
+                r.distance[e.to]=d;r.parent[e.to]=int(u);push(d,e.to);
+            }
+        }
+    }
+}
+inline Result Solve(const std::vector<unsigned>& offsets,const std::vector<Edge>& edges,
+                    const std::vector<unsigned>& seeds) {
+    Result r;if(offsets.empty())return r;
+    std::vector<Q> heap;
+    Prepare(r,heap,offsets.size()-1,edges.size(),seeds.size());
+    SolvePrepared(r,heap,offsets,edges,seeds);
+    return r;
+}
+struct CacheEntry{
+    bool valid=false;
+    std::vector<unsigned> offsets,seeds;
+    std::vector<Edge> edges;
+    Result result;
+};
+struct Cache{
+    CacheEntry entries[4];
+    unsigned next=0;
+    bool Find(const std::vector<unsigned>& offsets,const std::vector<Edge>& edges,
+              const std::vector<unsigned>& seeds,Result& out) const {
+        for(const auto& e:entries)if(e.valid && e.offsets==offsets && e.seeds==seeds && e.edges==edges){
+            out=e.result;return true;
+        }
+        return false;
+    }
+    void Store(const std::vector<unsigned>& offsets,const std::vector<Edge>& edges,
+               const std::vector<unsigned>& seeds,const Result& result){
+        auto& e=entries[next++&3u];e.valid=false;
+        e.offsets=offsets;e.seeds=seeds;e.edges=edges;e.result=result;e.valid=true;
+    }
+};
+'''+s[b:]
+p.write_text(s)
+replace(pathfile,'#include "NerfRouteSolver.h"','#include "NerfRouteSolver.h"\n#include "VitaJobs.h"\n#include "NerfCacheBudget.h"')
+replace(pathfile,"    NerfRouteSolver::Result result;\n    bool valid=false;",
+    """    NerfRouteSolver::Result result;
+    std::vector<unsigned> offsets,seeds;
+    std::vector<NerfRouteSolver::Edge> edges;
+    std::vector<NerfRouteSolver::Q> heap;
+    bool valid=false,pending=false,cacheHit=false,usedWorker=false,stored=false;
+    uint64_t solveBegin=0,solveUs=0;
+    static NerfRouteSolver::Cache& Cache(){static NerfRouteSolver::Cache c;return c;}
+    static bool CacheEnabled(){static const bool on=VitaConfigInt("inventory_route_cache",1)!=0;return on;}
+    void Solve(){
+        NerfRouteSolver::SolvePrepared(result,heap,offsets,edges,seeds);
+    }
+    void Finish(){
+        if(pending){VitaJobs::FinishAsync();pending=false;solveUs=NerfFrameMetrics::Now()-solveBegin;}
+        if(valid && !cacheHit && !stored && CacheEnabled()){
+            stored=true;
+            if(NerfCacheBudget::CanAllocate(edges.size()*sizeof(NerfRouteSolver::Edge)+
+                offsets.size()*sizeof(unsigned)+result.distance.size()*(sizeof(int64_t)+sizeof(int)))) {
+                try{Cache().Store(offsets,edges,seeds,result);}catch(...){}
+            }
+        }
+    }
+    ~NerfInventoryRoutes(){Finish();}""")
+replace(pathfile,"        std::vector<unsigned> seeds,offsets(nodes.size()+1,0);",
+    "        offsets.assign(nodes.size()+1,0);")
+replace(pathfile,"        std::vector<NerfRouteSolver::Edge> edges(links.size());",
+    "        edges.resize(links.size());")
+replace(pathfile,"        result=NerfRouteSolver::Solve(offsets,edges,seeds);\n        valid=true;return true;",
+    """        if(CacheEnabled() && Cache().Find(offsets,edges,seeds,result)){
+            cacheHit=true;valid=true;return true;
+        }
+        NerfRouteSolver::Prepare(result,heap,nodes.size(),edges.size(),seeds.size());
+        static const bool worker=VitaConfigInt("inventory_route_worker",1)!=0;
+        static const size_t minimum=size_t(std::clamp(VitaConfigInt("inventory_worker_min_edges",2048),256,65536));
+        solveBegin=NerfFrameMetrics::Now();
+        if(worker && edges.size()>=minimum && !VitaJobs::asyncActive){
+            pending=VitaJobs::BeginAsync([](void* raw,int){static_cast<NerfInventoryRoutes*>(raw)->Solve();},this,1);
+            usedWorker=pending;
+        }
+        if(!pending){Solve();solveUs=NerfFrameMetrics::Now()-solveBegin;}
+        valid=true;return true;""")
+replace(pathfile,"Array<UNavigationPoint*>& path,int32_t& distance) const {",
+    "Array<UNavigationPoint*>& path,int32_t& distance) {\n        Finish();")
+# Always join before reading metrics or calling SpecialHandling, which
+# may recursively enter navigation. Scope destructor also joins on throw.
+replace(pathfile,"    if(query%32==1 || different || !sharedRoutes.valid){",
+    """    sharedRoutes.Finish();
+    if(query%32==1 || different || (routeMode!=0 && !sharedRoutes.valid)){""")
+replace(pathfile,'" graph_us="+std::to_string(graphUs)+" expanded="+std::to_string(sharedRoutes.result.visited)+',
+    '''" graph_us="+std::to_string(graphUs)+" solve_or_join_us="+std::to_string(sharedRoutes.solveUs)+
+            " cache_hit="+std::to_string(sharedRoutes.cacheHit)+" worker="+std::to_string(sharedRoutes.usedWorker)+
+            " expanded="+std::to_string(sharedRoutes.result.visited)+''')
+# Verify the cache includes seeds and edges, not just node count.
+replace(test,"    assert(r.parent[1]==2 && r.parent[2]==0);",
+    """    assert(r.parent[1]==2 && r.parent[2]==0);
+    Cache cache;Result hit;
+    cache.Store(offsets,edges,{0,4},r);
+    assert(cache.Find(offsets,edges,{0,4},hit) && hit.distance==r.distance);
+    assert(!cache.Find(offsets,edges,{0},hit));
+    edges[0].cost=7;
+    assert(!cache.Find(offsets,edges,{0,4},hit));""")
+# Harden the learned manifest persistence: use a bounded checkpoint on
+# clean exit in addition to map-load saves. The normal exit is on the
+# main thread and the engine is no longer rendering.
+replace(main,'#include "NerfAssetPrefetch.h"','#include "NerfAssetPrefetch.h"\n#include "NerfHudWarm.h"')
+replace(main,'NerfSessionLog::Write("SESSION","END engine_status="+std::to_string(status),true);',
+    'NerfHudWarm::Save();\n    NerfSessionLog::Write("SESSION","END engine_status="+std::to_string(status),true);')
+print("B27: bounded numeric distance cache, preallocated worker solver and exact-cache host tests.")
