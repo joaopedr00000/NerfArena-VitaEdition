@@ -3179,3 +3179,190 @@ replace(lm,"#else\n\tint sse_size = 0;\n#endif\n\tfor (size_t i = sse_size; i < 
 replace(rd,"if(nerfGoodFrames>=confirmFrames && (nerfShaderRecovery || nerfWorkloadTrial ||",
     "if(nerfGoodFrames>=confirmFrames && (nerfShaderRecovery || nerfWorkloadTrial ||")
 print("B26: exact cached BSP bevels and world rays, reusable navigation membership index, ARM NEON light accumulation, version-specific active log.")
+
+
+# Multi-package async read-ahead: only immutable bytes on the I/O thread.
+# The engine alone constructs objects and runs scripts. A missing package
+# or an unfinished prefetch falls back to the original file loader.
+(vita/"NerfAssetPrefetch.h").write_text(r'''#pragma once
+#include "NerfCacheBudget.h"
+#include "NerfSessionLog.h"
+#include <atomic>
+#include <array>
+#include <cstring>
+#include <vector>
+#include <string>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/cpu.h>
+#include <psp2/kernel/threadmgr.h>
+namespace NerfAssetPrefetch {
+enum { Idle, Reading, Ready, Failed, Taken };
+struct Slot {
+    std::atomic<int> state{Idle};
+    std::string path;
+    SceIoStat original{};
+    std::vector<uint8_t> data;
+};
+inline std::array<Slot,3> slots;
+inline bool started=false;
+inline bool Unchanged(const Slot& s) {
+    SceIoStat stat{};
+    return sceIoGetstat(s.path.c_str(),&stat)>=0 && stat.st_size==s.original.st_size &&
+        std::memcmp(&stat.st_mtime,&s.original.st_mtime,sizeof(stat.st_mtime))==0;
+}
+inline int Worker(SceSize,void*) {
+    for(auto& s:slots) {
+        if(s.state.load(std::memory_order_acquire)!=Reading)continue;
+        SceUID fd=sceIoOpen(s.path.c_str(),SCE_O_RDONLY,0);
+        size_t pos=0;
+        if(fd>=0) {
+            while(pos<s.data.size()){
+                const int n=sceIoRead(fd,s.data.data()+pos,std::min<size_t>(128*1024,s.data.size()-pos));
+                if(n<=0)break;
+                pos+=size_t(n);
+            }
+            sceIoClose(fd);
+        }
+        const bool ok=pos==s.data.size() && Unchanged(s);
+        s.state.store(ok?Ready:Failed,std::memory_order_release);
+    }
+    return 0;
+}
+inline void Start(const std::string& game) {
+    static const bool enabled=VitaConfigInt("asset_prefetch",1)!=0;
+    static const size_t fileLimit=size_t(std::clamp(VitaConfigInt("asset_prefetch_mb",8),0,16))*NerfCacheBudget::MiB;
+    static const size_t totalLimit=size_t(std::clamp(VitaConfigInt("asset_prefetch_total_mb",24),0,32))*NerfCacheBudget::MiB;
+    if(!enabled || !NerfCacheBudget::Enabled() || started)return;
+    started=true;
+    const char* names[]={"WarBots.u","NerfKids.u","NerfI.u"};
+    size_t total=0;
+    for(size_t i=0;i<slots.size();++i) {
+        auto& s=slots[i];s.path=game+"/System/"+names[i];
+        if(sceIoGetstat(s.path.c_str(),&s.original)<0 || s.original.st_size<=0)continue;
+        const auto bytes=uint64_t(s.original.st_size);
+        if(bytes>fileLimit || bytes>totalLimit-total || !NerfCacheBudget::CanAllocate(size_t(bytes)))continue;
+        try{s.data.resize(size_t(bytes));}catch(...){continue;}
+        total+=size_t(bytes);s.state.store(Reading,std::memory_order_release);
+    }
+    if(!total)return;
+    SceUID id=sceKernelCreateThread("nerf_asset_io",Worker,160,32*1024,0,SCE_KERNEL_CPU_MASK_USER_1,nullptr);
+    if(id<0 || sceKernelStartThread(id,0,nullptr)<0){
+        if(id>=0)sceKernelDeleteThread(id);
+        for(auto& s:slots){s.state.store(Failed);std::vector<uint8_t>().swap(s.data);}
+        return;
+    }
+    NerfSessionLog::Write("ASSET","multi-package prefetch scheduled bytes="+std::to_string(total));
+}
+inline bool Take(const std::string& filename,std::vector<uint8_t>& out) {
+    for(auto& s:slots) {
+        if(s.state.load(std::memory_order_acquire)!=Ready || filename!=s.path || !Unchanged(s))continue;
+        out.swap(s.data);std::vector<uint8_t>().swap(s.data);s.state.store(Taken);
+        NerfSessionLog::Write("ASSET","prefetch hit "+filename+" bytes="+std::to_string(out.size()));
+        return true;
+    }
+    return false;
+}
+inline void Trim(){
+    for(auto& s:slots){
+        const int state=s.state.load(std::memory_order_acquire);
+        if(state==Failed || (state==Ready && NerfCacheBudget::Allowance()==0)){
+            std::vector<uint8_t>().swap(s.data);s.state.store(Taken);
+        }
+    }
+}
+}
+''')
+# Resolve known classes on the loading screen, never on a background
+# thread: UObject construction, GC and package imports are not thread-safe.
+# This pulls class dependencies forward, not arbitrary future spawn events.
+cfg.write_text(cfg.read_text()+"bot_class_prewarm=1\n")
+replace(loop,'if(LevelPackage->GetPackageName().ToString()=="PM-Amateur") {',
+    '''if(LevelPackage->GetPackageName().ToString()=="PM-Amateur") {
+            static const bool warmBots=VitaConfigInt("bot_class_prewarm",1)!=0;
+            if(warmBots) {
+                const auto begin=sceKernelGetSystemTimeWide();
+                unsigned loaded=0;
+                for(const char* name:{"WBJane","WBSharon","WBWes","WBVince"}) {
+                    try {
+                        auto* cls=packages->GetPackage("WarBots")->GetUObject("Class",name);
+                        if(cls && UObject::TryCast<UClass>(cls))++loaded;
+                    }catch(const std::exception& e){
+                        NerfSessionLog::Write("ASSET",std::string("bot prewarm fallback ")+name+": "+e.what());
+                    }catch(...){NerfSessionLog::Write("ASSET",std::string("bot prewarm fallback ")+name);}
+                }
+                NerfSessionLog::Write("ASSET","bot classes prewarmed="+std::to_string(loaded)+
+                    " us="+std::to_string(sceKernelGetSystemTimeWide()-begin),true);
+            }''')
+# Preserve exact original tie handling. Avoid a full sort if the best
+# endpoint is unique; equal minimum distances use the original sort.
+replace(pathfile,"\tstd::sort(stepEnds.begin(), stepEnds.end(), [&](size_t a, size_t b) { return steps[a].distance < steps[b].distance; });",
+    """    auto lessEnd=[&](size_t a,size_t b){return steps[a].distance<steps[b].distance;};
+    const auto best=std::min_element(stepEnds.begin(),stepEnds.end(),lessEnd);
+    unsigned tied=0;
+    for(auto idx:stepEnds)if(steps[idx].distance==steps[*best].distance)++tied;
+    if(tied==1)std::iter_swap(stepEnds.begin(),best);
+    else std::sort(stepEnds.begin(),stepEnds.end(),lessEnd);""")
+# Experimental persistent VBOs for EXACT repeated programmable vertex
+# payloads. Opt-in until verified on real hardware; dynamic poses fall
+# back to B22/B25 client arrays. Every resource operation is ordered on
+# the GL queue's execution side.
+replace(rd,"static unsigned nerfGoodFrames=0;","static unsigned nerfGoodFrames=0;\nstatic void NerfClearGpuVertexCache();")
+replace(rd,"gl->WaitIdle();\n    if(nerfProgram) glDeleteProgram(nerfProgram);",
+    "gl->WaitIdle();\n    NerfClearGpuVertexCache();\n    if(nerfProgram) glDeleteProgram(nerfProgram);")
+replace(rd,"static void NerfExecuteGpuPacket(const void* raw) {",
+    """struct NerfVertexCacheEntry {
+    std::vector<NerfGpuVertex> data;
+    GLuint vbo=0;
+};
+static NerfVertexCacheEntry nerfVbo[8];
+static unsigned nerfVboNext=0;
+static void NerfClearGpuVertexCache() {
+    for(auto& e:nerfVbo){
+        if(e.vbo)glDeleteBuffers(1,&e.vbo);
+        e.vbo=0;std::vector<NerfGpuVertex>().swap(e.data);
+    }
+}
+static GLuint NerfLookupGpuVertices(const NerfGpuPacket& p) {
+    static const bool enabled=VitaConfigInt("gpu_vertex_cache",0)!=0;
+    if(!enabled || p.count<24 || size_t(p.count)*sizeof(NerfGpuVertex)>256u*1024)return 0;
+    const size_t bytes=size_t(p.count)*sizeof(NerfGpuVertex);
+    for(auto& e:nerfVbo){
+        if(e.data.size()!=size_t(p.count) || std::memcmp(e.data.data(),p.vertices,bytes)!=0)continue;
+        if(!e.vbo){
+            glGenBuffers(1,&e.vbo);
+            if(e.vbo){
+                glBindBuffer(GL_ARRAY_BUFFER,e.vbo);
+                glBufferData(GL_ARRAY_BUFFER,bytes,e.data.data(),GL_STATIC_DRAW);
+                const GLenum error=glGetError();
+                glBindBuffer(GL_ARRAY_BUFFER,0);
+                if(error!=GL_NO_ERROR){glDeleteBuffers(1,&e.vbo);e.vbo=0;}
+            }
+        }
+        return e.vbo;
+    }
+    // Do not destroy a live submitted VBO when the cache is full.
+    // Keep the first eight promoted streams until renderer teardown.
+    for(unsigned i=0;i<8;++i){
+        auto& e=nerfVbo[(nerfVboNext+i)&7u];
+        if(e.vbo)continue;
+        try{e.data.assign(p.vertices,p.vertices+p.count);}catch(...){}
+        nerfVboNext=(nerfVboNext+i+1)&7u;break;
+    }
+    return 0;
+}
+static void NerfExecuteGpuPacket(const void* raw) {""")
+# Both helper and forward declaration live in unnamed namespaces in the
+# same translation unit.
+replace(rd,"    const auto* v=p.vertices;\n    const void* attrs[]=",
+    """    const GLuint vbo=NerfLookupGpuVertices(p);
+    if(vbo)glBindBuffer(GL_ARRAY_BUFFER,vbo);
+    const auto* v=p.vertices;
+    const void* attrs[]=""")
+replace(rd,"glVertexAttribPointer(i,i==4?2:3,GL_FLOAT,GL_FALSE,sizeof(NerfGpuVertex),streams[i]);",
+    """const void* address=vbo?reinterpret_cast<const void*>(
+            reinterpret_cast<const uint8_t*>(streams[i])-reinterpret_cast<const uint8_t*>(v)):streams[i];
+        glVertexAttribPointer(i,i==4?2:3,GL_FLOAT,GL_FALSE,sizeof(NerfGpuVertex),address);""")
+replace(rd,"    glUseProgram(0);\n    glEnableClientState(GL_VERTEX_ARRAY);",
+    "    glUseProgram(0);\n    if(vbo)glBindBuffer(GL_ARRAY_BUFFER,0);\n    glEnableClientState(GL_VERTEX_ARRAY);")
+print("B26: bounded three-package read-ahead, class prewarm, exact endpoint-selection optimization and opt-in persistent programmable VBOs.")
