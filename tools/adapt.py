@@ -2335,3 +2335,53 @@ vdevice_h.write_text('#include <atomic>\n'+vdevice_h.read_text())
 replace(cmake,'"Nerf Arena Blast B19"','"Nerf Arena Blast B22"')
 replace(cmake,'"00.19"','"00.22"')
 print("B22 GPU-first: ordered programmable GL queue packets, native Cg prewarm, persistent shader cache and version identity.")
+
+
+# B23: memory-only experiment based on the hardware-validated B22.
+# Extended memory is an SFO request, not a forced kernel plugin install.
+# Leave GPU pools, shader cache namespace and game behavior unchanged.
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B22.cfg","render-B23.cfg")
+        .replace("workload-B22.pending","workload-B23.pending")
+        .replace("gpu-B22-trial.pending","gpu-B23-trial.pending"))
+replace(main,"nerfvita B22: main started","nerfvita B23: main started")
+replace(main,"B22 profile: ux0:data/nerfvita/render-B23.cfg","B23 profile: ux0:data/nerfvita/render-B23.cfg")
+h=vita/"NerfSessionLog.h"
+h.write_text(h.read_text().replace("B22-GPU-First","B23-ExtendedMemory"))
+replace(cmake,'"Nerf Arena Blast B22"','"Nerf Arena Blast B23"')
+replace(cmake,'"00.22"','"00.23"')
+replace(shared,'option(VITA_EXTRA_MEMORY "ask for the extended memory mode (experimental)" OFF)',
+    'option(VITA_EXTRA_MEMORY "ask for the extended memory mode (experimental)" ON)')
+replace(shared,'set(VITA_HEAP_MB 192 CACHE STRING','set(VITA_HEAP_MB 256 CACHE STRING')
+replace(shared,'-lSceShaccCgExt -ltaihen_stub','-lSceShaccCgExt -ltaihen_stub -lSceAppMgr_stub')
+(vita/"NerfMemoryBudget.h").write_text(r'''#pragma once
+#include "NerfSessionLog.h"
+#include <psp2/appmgr.h>
+namespace NerfMemoryBudget {
+inline void Report(const char* stage) {
+    SceAppMgrBudgetInfo b{};
+    b.size=sizeof(b);
+    const int ret=sceAppMgrGetBudgetInfo(&b);
+    std::string line=std::string(stage)+" result="+std::to_string(ret);
+    if(ret>=0) {
+        line+=" main_total_bytes="+std::to_string(b.total_user_rw_mem)
+            +" main_free_bytes="+std::to_string(b.free_user_rw)
+            +" extra_allowed="+std::to_string(b.extra_mem_allowed)
+            +" extra_total_bytes="+std::to_string(b.total_extra_mem)
+            +" extra_free_bytes="+std::to_string(b.free_extra_mem)
+            +" cdram_total_bytes="+std::to_string(b.total_cdram_mem)
+            +" cdram_free_bytes="+std::to_string(b.free_cdram_mem)
+            +" phycont_total_bytes="+std::to_string(b.total_phycont_mem)
+            +" phycont_free_bytes="+std::to_string(b.free_phycont_mem);
+    }
+    NerfSessionLog::Write("MEMORY",line,true);
+}
+}
+''')
+replace(main,'#include "NerfSessionLog.h"','#include "NerfSessionLog.h"\n#include "NerfMemoryBudget.h"')
+replace(main,"NerfSessionLog::Begin();",'''NerfSessionLog::Begin();
+    NerfSessionLog::Write("MEMORY","newlib_heap_limit_bytes="+std::to_string((unsigned long long)_newlib_heap_size_user)+" requested_extended_memory=1",true);
+    NerfMemoryBudget::Report("before_renderer");''')
+replace(rd,'#include "NerfSessionLog.h"','#include "NerfSessionLog.h"\n#include "NerfMemoryBudget.h"')
+replace(rd,'Viewport->MakeGLContextCurrent();','Viewport->MakeGLContextCurrent();\n    NerfMemoryBudget::Report("after_graphics_context");')
+print("B23: native extended memory ATTRIBUTE2=12, 256 MiB newlib heap, budget telemetry, B22 renderer unchanged.")
