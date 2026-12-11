@@ -1887,3 +1887,130 @@ replace(trace, """            if(!dispatched || world.failed) world.Run();
                 estimate=estimate?(estimate*7+world.costUs)/8:world.costUs;
             hits.push_back(world.hits);""")
 print("B20 performance: fresh concurrent trial, recoverable guard, independent CPU3 probe, sparse input logging and adaptive collision jobs.")
+
+
+# Unified session log: rotate only once at process start; every subsystem
+# writes through the existing asynchronous engine logger. Keep the previous
+# session and never truncate the active log when GameApp starts.
+import os
+revision=os.environ.get("GITHUB_SHA","unknown")
+if not re.fullmatch(r"[0-9a-fA-F]{7,64}",revision):
+    revision="unknown"
+writer=vita/"VitaLogWriter.h"
+replace(writer, "#include <string>", "#include <string>\n#include <psp2/kernel/processmgr.h>")
+replace(writer, "inline std::string pending;", """inline std::string pending;
+    inline std::string Stamp() {
+        return "[mono_us=" + std::to_string((unsigned long long)sceKernelGetSystemTimeWide()) + "] ";
+    }""")
+replace(writer, "fd = sceIoOpen(path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);",
+    """if (fd>=0) return true; // already opened by vita_main
+        fd = sceIoOpen(path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);""")
+replace(writer, "\t\tpending += line;", "\t\tpending += Stamp() + line;")
+# The file is opened by the main thread before starting the engine.
+# If opening the background writer fails, retain boot records via append.
+(vita/"NerfSessionLog.h").write_text(r'''#pragma once
+#include "VitaLogWriter.h"
+#include <cstdio>
+#include <ctime>
+#include <psp2/io/stat.h>
+namespace NerfSessionLog {
+inline constexpr const char* Current=VITA_DATA_ROOT "/nerf.log";
+inline constexpr const char* Previous=VITA_DATA_ROOT "/nerf-prev.log";
+inline bool Exists(const char* path) {
+    SceIoStat stat{};
+    return sceIoGetstat(path,&stat)>=0;
+}
+inline void Write(const char* source,const std::string& message,bool critical=false) {
+    const std::string line=std::string("[")+source+"] "+message+"\n";
+    if(VitaLogWriter::fd>=0) VitaLogWriter::Append(line,critical);
+    else if(FILE* f=std::fopen(Current,"a")) {
+        const auto stamped=VitaLogWriter::Stamp()+line;
+        std::fwrite(stamped.data(),1,stamped.size(),f);
+        std::fclose(f);
+    }
+}
+inline void Begin() {
+    bool rotated=true;
+    if(Exists(Current)) {
+        if(Exists(Previous) && std::remove(Previous)!=0) rotated=false;
+        if(rotated && std::rename(Current,Previous)!=0) rotated=false;
+    } else if(!Exists(Previous) && Exists(VITA_DATA_ROOT "/nerf-B20.log")) {
+        // Preserve the last legacy engine log on first migration.
+        rotated=std::rename(VITA_DATA_ROOT "/nerf-B20.log",Previous)==0;
+    }
+    const std::time_t now=std::time(nullptr);
+    char utc[40]="unknown";
+    if(const auto* tm=std::gmtime(&now)) std::strftime(utc,sizeof(utc),"%Y-%m-%dT%H:%M:%SZ",tm);
+    // Header is durable even if the asynchronous writer cannot start.
+    Write("SESSION",std::string("BEGIN version=B20-Performance-Log2 commit=REVISION built=")+__DATE__+" "+__TIME__+
+          " utc="+utc+" unix="+std::to_string((long long)now)+
+          " rotation="+(rotated?"ok":"FAILED_append_preserved"),true);
+    if(!VitaLogWriter::Open(Current)) Write("SESSION","async_writer_unavailable; append fallback",true);
+}
+}
+'''.replace("REVISION",revision))
+replace(main, '#include <ctime>', '#include <ctime>\n#include "NerfSessionLog.h"')
+# Replace the old main logger and rotation, not merely their filenames.
+src=main.read_text()
+a=src.index("\tvoid Log(const char* text)")
+b=src.index("\n\tstd::string TrimLine",a)
+src=src[:a]+"""\tvoid Log(const char* text)
+    {
+        NerfSessionLog::Write("BOOT",text,true);
+    }
+"""+src[b:]
+a=src.index('\tstd::remove(VITA_DATA_ROOT "/vita-main-B20-prev.log");')
+b=src.index('\n\tLog((std::string("nerfvita B20: main started',a)
+src=src[:a]+"\tNerfSessionLog::Begin();"+src[b:]
+# Remove the historical cleaner, which treated the new canonical names as
+# obsolete. Never delete legacy logs or saves as part of the new rotation.
+a=src.index("    int cleaned=0, failed=0;")
+b=src.index('\tLog("B20 profile:',a)
+src=src[:a]+src[b:]
+a=src.index('    std::remove(VITA_DATA_ROOT "/cpu3-B20-prev.log");')
+b=src.index('\n\tvglSetDisplayBufferCount',a)
+src=src[:a]+src[b:]
+src=src.replace('\tstd::remove(VITA_DATA_ROOT "/frame-trace-B20-prev.log");\n\tstd::rename(VITA_DATA_ROOT "/frame-trace-B20.log", VITA_DATA_ROOT "/frame-trace-B20-prev.log");\n','')
+assert src.count('Root + "/nerf-B20.log"')==1
+src=src.replace('Root + "/nerf-B20.log"','Root + "/nerf.log"')
+src=src.replace('Log("nerfvita: the engine stopped");','NerfSessionLog::Write("SESSION","END engine_status="+std::to_string(status),true);\n\tVitaLogWriter::Flush();')
+main.write_text(src)
+# Use the same writer in every optional diagnostic source.
+replace(rd, "static void NerfCpu3Stage(const char* stage, int result=0) {", "static void NerfCpu3Stage(const char* stage, int result=0) {")
+src=rd.read_text()
+a=src.index("static void NerfCpu3Stage(")
+b=src.index("static int NerfCore3Probe(",a)
+src=src[:a]+"""static void NerfCpu3Stage(const char* stage, int result=0) {
+    NerfSessionLog::Write("CPU3",std::string(stage)+" result="+std::to_string(result),true);
+}
+"""+src[b:]
+a=src.index("static void NerfGpuStage(")
+b=src.index("\n}",a)+2
+src=src[:a]+"""static void NerfGpuStage(const char* stage) {
+    NerfSessionLog::Write("GPU",stage,true);
+}"""+src[b:]
+src=src.replace('    std::remove(VITA_DATA_ROOT "/gpu-B19-stage.log");\n','')
+rd.write_text('#include "NerfSessionLog.h"\n'+src)
+src=inp.read_text()
+a=src.index('    if (auto* f=std::fopen(VITA_DATA_ROOT "/input-B20.log","a"))')
+b=src.index("\n}",a)
+src=src[:a]+"""    NerfSessionLog::Write("INPUT",std::string(what)+" "+std::to_string(a)+" "+std::to_string(b)+" "+std::to_string(c)+" "+std::to_string(d),std::strcmp(what,"native-init")==0);"""+src[b:]
+src=src.replace('        std::remove(VITA_DATA_ROOT "/input-B20-prev.log");\n        std::rename(VITA_DATA_ROOT "/input-B20.log",VITA_DATA_ROOT "/input-B20-prev.log");\n','')
+inp.write_text('#include "NerfSessionLog.h"\n'+src)
+src=loop.read_text()
+a=src.index('\t\tif (auto* f = std::fopen(VITA_DATA_ROOT "/frame-trace-B20.log", "a"))')
+b=src.index("\n\t};",a)
+src=src[:a]+"""\t\tNerfSessionLog::Write("FRAME",std::to_string(nerfFrame)+" "+stage,true);"""+src[b:]
+loop.write_text(src.replace('#include "VitaConfig.h"','#include "VitaConfig.h"\n#include "NerfSessionLog.h"',1))
+menu=engine/"SurrealEngine/nerf_vita_menu.h"
+src=menu.read_text()
+a=src.index('        if (auto* f = std::fopen(VITA_DATA_ROOT "/menu-B19.log", "w"))')
+b=src.index('\n    }',a)
+src=src[:a]+'        NerfSessionLog::Write("MENU","Original Nerf PDA active; desktop settings adaptation applied");'+src[b:]
+menu.write_text('#include "NerfSessionLog.h"\n'+src)
+# Prevent fallback ofstream from truncating the session if the async writer
+# is unavailable. Normal writer path is opened exactly once.
+gameapp=engine/"SurrealEngine/GameApp.cpp"
+replace(gameapp, "logfile.open(logfilename, std::ios::out | std::ios::trunc);",
+    "logfile.open(logfilename, std::ios::out | std::ios::app);")
+print("Unified B20 log: nerf.log / nerf-prev.log, UTC + monotonic timestamps, commit identity and asynchronous writes.")
