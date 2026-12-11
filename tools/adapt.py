@@ -74,14 +74,14 @@ config = (
     "atlas_direct=1\natlas_pages=2\ntexture_budget_mb=24\n"
     "mesh_fast=1\ntrace_cache=1\nmover_trace=1\nbspinfo_cache=1\n"
     "lightmap_skip=1\nlightmap_incremental=1\ndynamic_light_list=1\n"
-    "section_timers=1\nprobes=0\ndisplay_buffers=2\nclipper_scale=25\n"
+    "section_timers=1\nprobes=1\nprobe_every=1\nscript_profile=1\ndisplay_buffers=2\nclipper_scale=25\n"
     "aim_assist=15\nclassic_mesh_cache=1\nclassic_mesh_parallel_min=256\nrender_scale=100\nlab_metrics=1\nclassic_light_cache=1\nfont_cache=1\nvm_front_cache=1\ncollision_parallel=0\ncollision_min_nodes=512\nengine_core0=1\nclassic_mesh_chunk=128\nmesh_job_min_us=90\nnav_hint=1\ntext_size_cache=1\njob_timing=1\ngpu_classic_mesh=0\n"
 )
 (vita / "render.cfg").write_text(config)
 # B19 uses a version-specific config, installed BEFORE any reader runs.
 # Old render.cfg and every save remain untouched.
 replace(main, "\tInstallBundledFiles();",
-    '\tconst std::string current = std::string(Root) + "/render-B19.cfg";\n'
+    '\tconst std::string current = std::string(Root) + "/render-B19-tick.cfg";\n'
     '\tif (!FolderExists(current)) {\n'
     '\t\tconst std::string tmp = current + ".new";\n'
     '\t\tif (!CopyFile("app0:data/render.cfg", tmp) || sceIoRename(tmp.c_str(), current.c_str()) < 0) {\n'
@@ -90,7 +90,7 @@ replace(main, "\tInstallBundledFiles();",
     '\t\t\treturn 1;\n'
     '\t\t}\n'
     '\t}\n'
-    '\tLog("B19 profile: ux0:data/nerfvita/render-B19.cfg");\n'
+    '\tLog("B19 profile: ux0:data/nerfvita/render-B19-tick.cfg");\n'
     '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 3), 2, 3));\n'
     '\tstd::remove(VITA_DATA_ROOT "/frame-trace-prev.log");\n'
     '\tstd::rename(VITA_DATA_ROOT "/frame-trace.log", VITA_DATA_ROOT "/frame-trace-prev.log");\n'
@@ -102,7 +102,7 @@ early = '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 
 assert s.count(early) == 2
 main.write_text(s.replace(early, "", 1))
 for config_reader in (vita / "VitaConfig.h", vita / "VitaRenderDevice.cpp"):
-    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B19.cfg"')
+    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B19-tick.cfg"')
 # Disable MSAA for this diagnostic build only. Restore after baseline validation.
 window = engine / "SurrealWidgets/src/window/sdl2/sdl2_display_window.cpp"
 replace(window, "m_GLContext = SDL_GL_CreateContext(Handle.window);",
@@ -310,7 +310,7 @@ s = s[:start] + """inline int VitaConfigInt(const char* wanted, int defaultValue
 {
     static const auto settings = [] {
         std::map<std::string, int, std::less<>> values;
-        if (FILE* file = fopen(VITA_DATA_ROOT "/render-B19.cfg", "r"))
+        if (FILE* file = fopen(VITA_DATA_ROOT "/render-B19-tick.cfg", "r"))
         {
             char line[256], name[64];
             int value;
@@ -353,7 +353,7 @@ int main(int, char**)
 current_build = int(re.search(r"Nerf Arena Blast B(\d+)", cmake.read_text()).group(1))
 (vita / "NerfLogCleanup.h").write_text(Path(__file__).with_name("log_cleanup.h").read_text())
 replace(main, '#include <psp2/io/stat.h>', '#include <psp2/io/stat.h>\n#include <psp2/io/dirent.h>\n#include <vector>\n#include "NerfLogCleanup.h"')
-replace(main, '\tLog("B19 profile: ux0:data/nerfvita/render-B19.cfg");',
+replace(main, '\tLog("B19 profile: ux0:data/nerfvita/render-B19-tick.cfg");',
     """    int cleaned=0, failed=0;
     unsigned long long bytes=0;
     struct OldLog { std::string name; unsigned long long size; };
@@ -386,7 +386,7 @@ replace(main, '\tLog("B19 profile: ux0:data/nerfvita/render-B19.cfg");',
     Log(("B19 log cleaner: removed "+std::to_string(cleaned)+
          " old diagnostic files; bytes="+std::to_string(bytes)+
          " failed="+std::to_string(failed)).c_str());
-\tLog("B19 profile: ux0:data/nerfvita/render-B19.cfg");""".replace("CURRENT_BUILD",str(current_build)))
+\tLog("B19 profile: ux0:data/nerfvita/render-B19-tick.cfg");""".replace("CURRENT_BUILD",str(current_build)))
 print("B19: no AA, bounded cache experiment, cached settings and automatic log retention.")
 
 # B19: the original Nerf PDA, rather than the separate legacy HUD menu.
@@ -1481,3 +1481,122 @@ replace(rd, 'char part[160];\n\t\t\t\t\tsnprintf(part, sizeof(part), " %s %.2f (
                         static_cast<unsigned long long>(classes[i]->nerfMaxUs), classes[i]->nerfPopulation);''')
 replace(rd, "\t\t\t\t\tit.second.eventUs = it.second.physicsUs = 0.0;", "\t\t\t\t\tit.second.eventUs = it.second.physicsUs = 0.0;\n\t\t\t\t\tit.second.nerfMaxUs = 0;")
 print("B19: optional tick class peak times, elapsed, population and bounded actor spike attribution.")
+
+
+# B19-Tick coverage: diagnostic profile has its own persistent filename.
+# Keep the inherited actor frequency disabled. The sample window is counted
+# in level ticks, not renderer frames (which can include menu/entry draws).
+replace(level, "const int farRate = VitaTickFarRate();", "const int farRate = std::max(VitaTickFarRate(), 1);")
+replace(probes, "#include <unordered_map>", "#include <unordered_map>\n#include <vector>")
+replace(probes, "inline std::unordered_map<const void*, ClassTime> classTimes;", """// Bounded pointer-indexed class table; no allocation or string lookup on hits.
+    struct NerfClassTable {
+        struct Entry { const void* first = nullptr; ClassTime second; };
+        Entry entries[1024]{};
+        unsigned short index[2048]{};
+        unsigned used = 0;
+        bool overflow = false;
+        Entry* begin() { return entries; }
+        Entry* end() { return entries + used; }
+        ClassTime& operator[](const void* key) {
+            const auto p = reinterpret_cast<uintptr_t>(key);
+            unsigned h = unsigned((p >> 3) ^ (p >> 13)) & 2047u;
+            while (index[h]) {
+                auto& e = entries[index[h] - 1];
+                if (e.first == key) return e.second;
+                h = (h + 1) & 2047u;
+            }
+            if (used >= 1023) {
+                if (!overflow) {
+                    overflow = true;
+                    entries[1023].second.name = "<class overflow>";
+                    used = 1024;
+                }
+                return entries[1023].second;
+            }
+            unsigned slot = used++;
+            entries[slot].first = key;
+            index[h] = static_cast<unsigned short>(slot + 1);
+            return entries[slot].second;
+        }
+    };
+    inline NerfClassTable classTimes;
+    inline bool nerfActive = false;
+    inline uint64_t nerfTotalUs = 0, nerfLoopUs = 0, nerfActorUs = 0;
+    inline uint64_t nerfSlots = 0, nerfCalls = 0, nerfStaticSkip = 0, nerfFarSkip = 0;
+    inline unsigned nerfSamples = 0;
+    inline std::vector<std::string> nerfSpikes;""")
+# Remove per-window cap: record every measured actor spike, flush outside
+# the level timing. Name/state are captured only on rare slow calls.
+s = level.read_text()
+assert s.count("nerfTickUs > 10000 && VitaProbes::nerfSpikeLogged < 16") == 1
+s = s.replace("nerfTickUs > 10000 && VitaProbes::nerfSpikeLogged < 16", "nerfTickUs > 10000")
+s = s.replace("++VitaProbes::nerfSpikeLogged;\n            LogMessage(", "VitaProbes::nerfSpikes.push_back(", 1)
+s = s.replace("entry.us += double(nerfTickUs);", "entry.us += double(nerfTickUs);\n        if (VitaProbes::nerfActive) { VitaProbes::nerfActorUs += nerfTickUs; ++VitaProbes::nerfCalls; }", 1)
+# Measure the full level and the dispatch loop independently. Population
+# snapshot is taken outside the timed portion; spikes are printed after it.
+anchor = "\n#endif\n\tif (gamePaused)"
+assert s.count(anchor) == 1
+s = s.replace(anchor, """
+    VitaProbes::nerfActive = VitaProbes::wanted && VitaProbes::enabled;
+    const uint64_t nerfLevelStart = VitaProbes::nerfActive ? VitaProbes::Now() : 0;
+    if (VitaProbes::nerfActive) {
+        ++VitaProbes::nerfSamples;
+        VitaProbes::nerfSlots += Actors.size();
+    }
+    const uint64_t nerfLoopStart = VitaProbes::nerfActive ? VitaProbes::Now() : 0;
+#endif
+\tif (gamePaused)""", 1)
+anchor = "\n#ifdef __vita__ // vita-compactactors"
+assert s.count(anchor) == 1
+s = s.replace(anchor, """
+#ifdef __vita__
+    if (VitaProbes::nerfActive) VitaProbes::nerfLoopUs += VitaProbes::Now() - nerfLoopStart;
+#endif
+#ifdef __vita__ // vita-compactactors""", 1)
+# Count only the exact existing static/far skip branches.
+s = s.replace('== "PathNode")) // vita-skipstatic: before iFirstDynamicActor in HP1\n\t\t\t\tcontinue;', '== "PathNode")) // vita-skipstatic: before iFirstDynamicActor in HP1\n            { if (VitaProbes::nerfActive) ++VitaProbes::nerfStaticSkip; continue; }', 1)
+assert "++VitaProbes::nerfStaticSkip" in s
+anchor = "if (((int)i + tickFrame) % farRate != 0)\n\t\t\t\t\tcontinue;"
+assert s.count(anchor) == 1
+s = s.replace(anchor, "if (((int)i + tickFrame) % farRate != 0)\n                { if (VitaProbes::nerfActive) ++VitaProbes::nerfFarSkip; continue; }", 1)
+anchor = "\tticked = !ticked;"
+assert s.count(anchor) == 1
+s = s.replace(anchor, """\tticked = !ticked;
+#ifdef __vita__
+    if (VitaProbes::nerfActive) {
+        VitaProbes::nerfTotalUs += VitaProbes::Now() - nerfLevelStart;
+        VitaProbes::nerfActive = false;
+    }
+    for (const auto& spike : VitaProbes::nerfSpikes) LogMessage(spike);
+    VitaProbes::nerfSpikes.clear();
+    if (VitaProbes::wanted && VitaProbes::nerfTickFrame % 120 == 0 && VitaProbes::nerfSamples) {
+        using namespace VitaProbes;
+        const auto loopOverhead = static_cast<long long>(nerfLoopUs) - static_cast<long long>(nerfActorUs);
+        const auto outsideLoop = static_cast<long long>(nerfTotalUs) - static_cast<long long>(nerfLoopUs);
+        LogMessage("B19 TICK COVERAGE level_frame=" + std::to_string(nerfTickFrame)
+            + " samples=" + std::to_string(nerfSamples)
+            + " level_us=" + std::to_string(nerfTotalUs)
+            + " loop_us=" + std::to_string(nerfLoopUs)
+            + " actor_us=" + std::to_string(nerfActorUs)
+            + " loop_other_us=" + std::to_string(loopOverhead)
+            + " outside_loop_us=" + std::to_string(outsideLoop)
+            + " slots_sum=" + std::to_string(nerfSlots)
+            + " tick_calls=" + std::to_string(nerfCalls)
+            + " static_skip=" + std::to_string(nerfStaticSkip)
+            + " far_skip=" + std::to_string(nerfFarSkip)
+            + " delta_ms=" + std::to_string(nerfElapsed * 1000.0f)
+            + " class_overflow=" + std::to_string(classTimes.overflow));
+        nerfTotalUs = nerfLoopUs = nerfActorUs = 0;
+        nerfSlots = nerfCalls = nerfStaticSkip = nerfFarSkip = 0;
+        nerfSamples = 0;
+    }
+#endif""", 1)
+level.write_text(s)
+replace(rd, "classes.size() && i < 12", "classes.size() && i < 10")
+# The original config reader uses a persistent versioned file; log the
+# effective probe flags so a disabled profile is immediately obvious.
+replace(rd, "VitaTimers::enabled = settings.sectionTimers;", """VitaTimers::enabled = settings.sectionTimers;
+    LogMessage("B19 TICK PROFILE: probes=" + std::to_string(VitaProbes::wanted)
+        + " probe_every=" + std::to_string(VitaConfigInt("probe_every", VitaProbes::SampleEvery))
+        + " script_profile=" + std::to_string(VitaConfigInt("script_profile", 0)));""")
+print("B19-Tick: isolated diagnostic config, bounded class table and coverage windows.")
