@@ -74,14 +74,14 @@ config = (
     "atlas_direct=1\natlas_pages=2\ntexture_budget_mb=24\n"
     "mesh_fast=1\ntrace_cache=1\nmover_trace=1\nbspinfo_cache=1\n"
     "lightmap_skip=1\nlightmap_incremental=1\ndynamic_light_list=1\n"
-    "section_timers=1\nprobes=1\nprobe_every=1\nscript_profile=1\ndisplay_buffers=2\nclipper_scale=25\n"
-    "aim_assist=15\nclassic_mesh_cache=1\nclassic_mesh_parallel_min=256\nrender_scale=100\nlab_metrics=1\nclassic_light_cache=1\nfont_cache=1\nvm_front_cache=1\ncollision_parallel=0\ncollision_min_nodes=512\nengine_core0=1\nclassic_mesh_chunk=128\nmesh_job_min_us=90\nnav_hint=1\ntext_size_cache=1\njob_timing=1\ngpu_classic_mesh=0\n"
+    "section_timers=1\nprobes=0\nprobe_every=4\nscript_profile=0\ndisplay_buffers=2\nclipper_scale=25\n"
+    "aim_assist=15\nclassic_mesh_cache=1\nclassic_mesh_parallel_min=256\nrender_scale=100\nlab_metrics=1\nclassic_light_cache=1\nfont_cache=1\nvm_front_cache=1\ncollision_parallel=1\ncollision_min_nodes=2048\nengine_core0=1\nclassic_mesh_chunk=128\nmesh_job_min_us=90\nnav_hint=1\nnav_scratch=1\nmax_game_delta_ms=67\ntext_size_cache=1\njob_timing=1\ngpu_classic_mesh=0\n"
 )
 (vita / "render.cfg").write_text(config)
 # B19 uses a version-specific config, installed BEFORE any reader runs.
 # Old render.cfg and every save remain untouched.
 replace(main, "\tInstallBundledFiles();",
-    '\tconst std::string current = std::string(Root) + "/render-B19-tick.cfg";\n'
+    '\tconst std::string current = std::string(Root) + "/render-B20.cfg";\n'
     '\tif (!FolderExists(current)) {\n'
     '\t\tconst std::string tmp = current + ".new";\n'
     '\t\tif (!CopyFile("app0:data/render.cfg", tmp) || sceIoRename(tmp.c_str(), current.c_str()) < 0) {\n'
@@ -90,7 +90,7 @@ replace(main, "\tInstallBundledFiles();",
     '\t\t\treturn 1;\n'
     '\t\t}\n'
     '\t}\n'
-    '\tLog("B19 profile: ux0:data/nerfvita/render-B19-tick.cfg");\n'
+    '\tLog("B19 profile: ux0:data/nerfvita/render-B20.cfg");\n'
     '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 3), 2, 3));\n'
     '\tstd::remove(VITA_DATA_ROOT "/frame-trace-prev.log");\n'
     '\tstd::rename(VITA_DATA_ROOT "/frame-trace.log", VITA_DATA_ROOT "/frame-trace-prev.log");\n'
@@ -102,7 +102,7 @@ early = '\tvglSetDisplayBufferCount(std::clamp(VitaConfigInt("display_buffers", 
 assert s.count(early) == 2
 main.write_text(s.replace(early, "", 1))
 for config_reader in (vita / "VitaConfig.h", vita / "VitaRenderDevice.cpp"):
-    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B19-tick.cfg"')
+    replace(config_reader, 'VITA_DATA_ROOT "/render.cfg"', 'VITA_DATA_ROOT "/render-B20.cfg"')
 # Disable MSAA for this diagnostic build only. Restore after baseline validation.
 window = engine / "SurrealWidgets/src/window/sdl2/sdl2_display_window.cpp"
 replace(window, "m_GLContext = SDL_GL_CreateContext(Handle.window);",
@@ -310,7 +310,7 @@ s = s[:start] + """inline int VitaConfigInt(const char* wanted, int defaultValue
 {
     static const auto settings = [] {
         std::map<std::string, int, std::less<>> values;
-        if (FILE* file = fopen(VITA_DATA_ROOT "/render-B19-tick.cfg", "r"))
+        if (FILE* file = fopen(VITA_DATA_ROOT "/render-B20.cfg", "r"))
         {
             char line[256], name[64];
             int value;
@@ -353,7 +353,7 @@ int main(int, char**)
 current_build = int(re.search(r"Nerf Arena Blast B(\d+)", cmake.read_text()).group(1))
 (vita / "NerfLogCleanup.h").write_text(Path(__file__).with_name("log_cleanup.h").read_text())
 replace(main, '#include <psp2/io/stat.h>', '#include <psp2/io/stat.h>\n#include <psp2/io/dirent.h>\n#include <vector>\n#include "NerfLogCleanup.h"')
-replace(main, '\tLog("B19 profile: ux0:data/nerfvita/render-B19-tick.cfg");',
+replace(main, '\tLog("B19 profile: ux0:data/nerfvita/render-B20.cfg");',
     """    int cleaned=0, failed=0;
     unsigned long long bytes=0;
     struct OldLog { std::string name; unsigned long long size; };
@@ -386,7 +386,7 @@ replace(main, '\tLog("B19 profile: ux0:data/nerfvita/render-B19-tick.cfg");',
     Log(("B19 log cleaner: removed "+std::to_string(cleaned)+
          " old diagnostic files; bytes="+std::to_string(bytes)+
          " failed="+std::to_string(failed)).c_str());
-\tLog("B19 profile: ux0:data/nerfvita/render-B19-tick.cfg");""".replace("CURRENT_BUILD",str(current_build)))
+\tLog("B19 profile: ux0:data/nerfvita/render-B20.cfg");""".replace("CURRENT_BUILD",str(current_build)))
 print("B19: no AA, bounded cache experiment, cached settings and automatic log retention.")
 
 # B19: the original Nerf PDA, rather than the separate legacy HUD menu.
@@ -1376,7 +1376,7 @@ replace(queue, "\t\tSema work = -1, done = -1;", "\t\tSceUID nerfThreadId=-1;\n\
 # A session marker is written before enabling the concurrent rendering
 # route. An interrupted trial uses the stable serial renderer on restart.
 # A force-close can also leave a marker; this is deliberately conservative.
-replace(rd,"static uint64_t vitaFrameStarts[64];", """static const char* nerfWorkloadMarker=VITA_DATA_ROOT "/workload-B19.pending";
+replace(rd,"static uint64_t vitaFrameStarts[64];", """static const char* nerfWorkloadMarker=VITA_DATA_ROOT "/workload-B20.pending";
 static bool nerfWorkloadTrial=false;
 static uint64_t vitaFrameStarts[64];""")
 replace(rd,"\tif (settings.glThread)\n\t{\n\t\tconst int masks[3]", """    if(settings.glThread) {
@@ -1600,3 +1600,112 @@ replace(rd, "VitaTimers::enabled = settings.sectionTimers;", """VitaTimers::enab
         + " probe_every=" + std::to_string(VitaConfigInt("probe_every", VitaProbes::SampleEvery))
         + " script_profile=" + std::to_string(VitaConfigInt("script_profile", 0)));""")
 print("B19-Tick: isolated diagnostic config, bounded class table and coverage windows.")
+
+
+# B20: low-overhead play profile; no tick throttling, no script or
+# path selection changes. A configurable cap limits the feedback loop
+# between a slow frame and movement/AI work on the next frame. The game
+# clock, timers and physics all receive the same capped simulation delta.
+replace(loop, '#include "Precomp.h"', '#include "Precomp.h"\n#include "VitaConfig.h"')
+replace(loop, "float realTimeElapsed = CalcTimeElapsed();", """float realTimeElapsed = CalcTimeElapsed();
+#ifdef __vita__
+        static const int nerfMaxDeltaMs = std::clamp(VitaConfigInt("max_game_delta_ms",67),0,1000);
+        const float nerfSimulationElapsed = nerfMaxDeltaMs > 0
+            ? std::min(realTimeElapsed, nerfMaxDeltaMs * 0.001f) : realTimeElapsed;
+#else
+        const float nerfSimulationElapsed = realTimeElapsed;
+#endif""")
+replace(loop, "float entryLevelElapsed = EntryLevel ? realTimeElapsed *", "float entryLevelElapsed = EntryLevel ? nerfSimulationElapsed *")
+replace(loop, "float levelElapsed = realTimeElapsed *", "float levelElapsed = nerfSimulationElapsed *")
+# Keep raw realTimeElapsed for input and real clock. Log selected mode once.
+replace(loop, 'const float nerfSimulationElapsed = nerfMaxDeltaMs > 0', '''static const bool nerfDeltaLogged = []() {
+            LogMessage("B20 simulation delta cap ms=" + std::to_string(nerfMaxDeltaMs));
+            return true;
+        }();
+        (void)nerfDeltaLogged;
+        const float nerfSimulationElapsed = nerfMaxDeltaMs > 0''')
+# The old game tick cap was 1s, allowing repeated expensive collision
+# iterations after a hitch. Never hide the raw frame timing in B19 lab.
+# Use reusable per-thread search workspace. No pointer is dereferenced
+# between queries, generations isolate stale entries, and overflow uses
+# the original unordered_map. Preserve original step ordering and ties.
+replace(pathfile, '#include "UPawn.h"', '#include "UPawn.h"\n#include "VitaConfig.h"\n#include <cstdint>')
+replace(pathfile, "std::pair<Array<UNavigationPoint*>, int32_t> UPawn::FindPathToEndPoint", """namespace {
+    struct NerfNavDistances {
+        struct Slot { UNavigationPoint* key=nullptr; int32_t value=0; uint32_t generation=0; };
+        Slot slots[2048]{};
+        uint32_t generation=0;
+        unsigned occupied=0;
+        std::unordered_map<UNavigationPoint*, int32_t> overflow;
+        void Reset() {
+            if (++generation == 0) {
+                for (auto& slot : slots) slot.generation=0;
+                generation=1;
+            }
+            occupied=0;
+            overflow.clear();
+        }
+        int32_t& operator[](UNavigationPoint* key) {
+            const auto p=reinterpret_cast<uintptr_t>(key);
+            unsigned i=unsigned((p>>3)^(p>>13))&2047u;
+            while (slots[i].generation==generation) {
+                if (slots[i].key==key) return slots[i].value;
+                i=(i+1)&2047u;
+            }
+            if (occupied>=1536) return overflow[key];
+            ++occupied;
+            slots[i]={key,0,generation};
+            return slots[i].value;
+        }
+    };
+}
+std::pair<Array<UNavigationPoint*>, int32_t> UPawn::FindPathToEndPoint""")
+replace(pathfile, """\tstd::unordered_map<UNavigationPoint*, int32_t> shortestDistance;
+\tstd::set<int> visited;
+\tArray<Step> steps;
+\tArray<size_t> stepEnds;""", """    static const bool useScratch=VitaConfigInt("nav_scratch",1)!=0;
+    static thread_local NerfNavDistances cachedDistances;
+    static thread_local Array<Step> cachedSteps;
+    static thread_local Array<size_t> cachedEnds;
+    std::unordered_map<UNavigationPoint*, int32_t> shortestDistance;
+    Array<Step> localSteps;
+    Array<size_t> localEnds;
+    auto& steps=useScratch ? cachedSteps : localSteps;
+    auto& stepEnds=useScratch ? cachedEnds : localEnds;
+    if (useScratch) {
+        cachedDistances.Reset();
+        steps.clear();
+        stepEnds.clear();
+        // The graph walk calls no script, so it cannot reenter this scratch.
+        steps.reserve(static_cast<size_t>(std::max(maxNodes,0)));
+    }""")
+replace(pathfile, "int32_t& pointDistance = shortestDistance[endActor];", "int32_t& pointDistance = useScratch ? cachedDistances[endActor] : shortestDistance[endActor];")
+# Remove dead eye-position calculation; hoist invariant pawn location
+# in the two scans. Only the read-only distance test uses the cached
+# coordinate; ActorReachable itself still executes its original checks.
+# Avoid hoisting the location across script-bearing methods.
+replace(pathfile, """\t// Find initial navpoints reachable from our location
+\tint maxActorReachableCalls = 8; // upper bound for how expensive this can get
+\tvec3 eyePos = Location();
+\teyePos.z += BaseEyeHeight();""", """\t// Find initial navpoints reachable from our location
+\tint maxActorReachableCalls = 8; // upper bound for how expensive this can get""")
+# Cache only in FindClosestNavPoint's read-only candidate scan.
+replace(pathfile, "\tstd::vector<std::pair<UNavigationPoint*, float>> navPoints;", """    std::vector<std::pair<UNavigationPoint*, float>> navPoints;
+    const bool nerfIsPlayer=bIsPlayer();""")
+s=pathfile.read_text()
+start=s.index("UNavigationPoint* UPawn::FindClosestNavPoint(")
+end=s.index("UObject* UPawn::FindBestInventoryPath(",start)
+body=s[start:end]
+assert body.count("navPoint->bPlayerOnly() && !bIsPlayer()")==1
+body=body.replace("navPoint->bPlayerOnly() && !bIsPlayer()", "navPoint->bPlayerOnly() && !nerfIsPlayer")
+# Partial sorting can change ties; keep the exact old comparison.
+s=s[:start]+body+s[end:]
+pathfile.write_text(s)
+# Keep per-actor spike reporting optional. Normal gameplay avoids the
+# synchronous first-frame trace, while diagnostics can explicitly opt in.
+replace(loop, "if (nerfFrame > 12) return;", 'if (!VitaConfigInt("frame_trace",0) || nerfFrame > 12) return;')
+# Correct the diagnostic population snapshot: only sample the active map,
+# not the alternating tiny entry level. The existing tick coverage remains
+# valid for both levels; report their combined counters as before.
+replace(level, "if (VitaProbes::nerfTickFrame % 120 == 1)", "if (this == engine->Level && (VitaProbes::nerfTickFrame % 120 <= 1))")
+print("B20: low-overhead profile, configurable delta guard and allocation-free navigation distance table; original bot ticks preserved.")
