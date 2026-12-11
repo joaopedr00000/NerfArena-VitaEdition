@@ -1,4 +1,4 @@
-name: B19 - native Vita experimental build
+name: B22 - native Vita experimental build
 on:
   push:
     branches: [main]
@@ -33,6 +33,13 @@ jobs:
             export VITASDK=/usr/local/vitasdk
             export PATH="$VITASDK/bin:$PATH"
             vdpm install vitaGL vitaShaRK openal-soft libopenmpt libvorbis sdl2_vitagl
+            # Rebuild the same vitaGL revision selected by the SDK package,
+            # keeping its default ABI and enabling GPU/cache features.
+            git init /tmp/nerf-vitagl
+            git -C /tmp/nerf-vitagl fetch --depth=1 https://github.com/Rinnegatamante/vitaGL.git ee075319f1a3220db2fd12f67ff69591e7db2ccc
+            git -C /tmp/nerf-vitagl checkout --detach FETCH_HEAD
+            test "$(git -C /tmp/nerf-vitagl rev-parse HEAD)" = ee075319f1a3220db2fd12f67ff69591e7db2ccc
+            make -C /tmp/nerf-vitagl -j2 NO_DEBUG=1 HAVE_SHADER_CACHE=1 HAVE_VERTEX_LAYOUT_CACHE=1 HAVE_WVP_ON_GPU=1 install
             arm-vita-eabi-g++ --version
             arm-vita-eabi-pkg-config --static --libs sdl2 openal libopenmpt
             cd work/flipendo/vita
@@ -52,21 +59,21 @@ jobs:
               echo "Vita ELF segment overlap with padding $pad; trying another alignment"
             done
             test "$built" = 1
-            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B19.elf \;
+            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B22.elf \;
             test -s build/nerfvita.vpk
             cd build
-            mv nerfvita.vpk NerfArena-Vita-B19.vpk
-            sha256sum NerfArena-Vita-B19.vpk > NerfArena-Vita-B19.vpk.sha256
-            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita-B19.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.19\" in z.read(\"sce_sys/param.sfo\"); assert b\"NERF00001\" in z.read(\"sce_sys/param.sfo\")"
+            mv nerfvita.vpk NerfArena-Vita-B22.vpk
+            sha256sum NerfArena-Vita-B22.vpk > NerfArena-Vita-B22.vpk.sha256
+            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita-B22.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.22\" in z.read(\"sce_sys/param.sfo\"); assert b\"NERF00001\" in z.read(\"sce_sys/param.sfo\")"
           ' 2>&1 | tee work/build.log
       - name: Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: B19-diagnostics
+          name: B22-diagnostics
           path: |
             work/*.log
-            work/nerfvita-B19.elf
+            work/nerfvita-B22.elf
             work/flipendo/vita/build/CMakeCache.txt
             work/flipendo/vita/build/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
@@ -74,10 +81,10 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: NerfArena-Vita-B19-experimental
+          name: NerfArena-Vita-B22-experimental
           path: |
-            work/flipendo/vita/build/NerfArena-Vita-B19.vpk
-            work/flipendo/vita/build/NerfArena-Vita-B19.vpk.sha256
+            work/flipendo/vita/build/NerfArena-Vita-B22.vpk
+            work/flipendo/vita/build/NerfArena-Vita-B22.vpk.sha256
             tools/prepare.sh
             tools/adapt.py
           if-no-files-found: error
