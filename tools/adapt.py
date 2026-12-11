@@ -2604,3 +2604,282 @@ replace(main,'NerfMemoryBudget::Report("before_renderer");',
     '''NerfMemoryBudget::Report("before_renderer");
     NerfSessionLog::Write("CACHE","adaptive resource cache; heap reserve=64 MiB default; no network transport enabled",true);''')
 print("B24: adaptive heap/package retention, bounded asynchronous bot-package prefetch, measured VRAM cache/atlas budget, reusable geometry and navigation scratch.")
+
+
+# B25: restore graphics acceleration after successful trials, attack
+# navigation's repeated static world sweeps and parallelize safe light work.
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B24.cfg","render-B25.cfg")
+        .replace("workload-B24.pending","workload-B25.pending")
+        .replace("gpu-B24-trial.pending","gpu-B25-trial.pending"))
+replace(main,"nerfvita B24: main started","nerfvita B25: main started")
+replace(main,"B24 profile: ux0:data/nerfvita/render-B25.cfg","B25 profile: ux0:data/nerfvita/render-B25.cfg")
+h=vita/"NerfSessionLog.h"
+h.write_text(h.read_text().replace("B24-AdaptiveCache","B25-NavLight"))
+replace(cmake,'"Nerf Arena Blast B24"','"Nerf Arena Blast B25"')
+replace(cmake,'"00.24"','"00.25"')
+cfg.write_text(cfg.read_text()+"nav_world_cache=1\nnav_world_cache_slots=2048\nnav_incoming_index=1\nnav_detail=1\nlight_jobs=1\nlight_job_min_texels=768\ntrial_confirm_frames=600\nmover19_fix=0\n")
+# A crash guard protects initialization, not every ordinary PS-button exit.
+# Clear only after completed rendering and actual successful programmable
+# draws. A blocked shader gets one clean serial recovery, just like GL.
+replace(rd,"static bool nerfTrialStarted=false;","""static bool nerfTrialStarted=false;
+static bool nerfShaderRecovery=false;
+static unsigned nerfGoodFrames=0;
+static std::atomic<unsigned> nerfSuccessfulDraws{0};""")
+replace(rd,'LogMessage("B19 GPU trial blocked by previous unfinished session; CPU fallback");',
+    '''LogMessage("B25 GPU trial blocked by previous unfinished session; CPU fallback");
+        nerfShaderRecovery=true;''')
+replace(rd,"if(error!=GL_NO_ERROR) {","""if(error==GL_NO_ERROR) nerfSuccessfulDraws.fetch_add(1,std::memory_order_relaxed);
+    if(error!=GL_NO_ERROR) {""")
+replace(rd,"    frameCount++;\n    if (nerfWorkloadRecovery", """    frameCount++;
+    static const unsigned confirmFrames=unsigned(std::clamp(VitaConfigInt("trial_confirm_frames",600),300,1800));
+    if(nerfTrialStarted || nerfWorkloadTrial || nerfShaderRecovery) {
+        ++nerfGoodFrames;
+        if(nerfGoodFrames>=confirmFrames && (nerfShaderRecovery || nerfWorkloadTrial ||
+             (nerfTrialStarted && nerfSuccessfulDraws.load(std::memory_order_relaxed)>=32))) {
+            gl->WaitIdle();
+            // Wait for GPU completion before acknowledging the guarded trial.
+            gl->RunNow([](){glFinish();});
+            if(nerfShaderRecovery) {
+                const int rc=std::remove(nerfTrialMarker);
+                NerfSessionLog::Write("GPU","serial shader recovery complete result="+std::to_string(rc),true);
+                nerfShaderRecovery=false;
+            }
+            if(nerfTrialStarted && !nerfDrawFailed.load(std::memory_order_acquire) &&
+               !nerfShaderFailed && nerfSuccessfulDraws.load(std::memory_order_relaxed)>=32) {
+                const int rc=std::remove(nerfTrialMarker);
+                NerfSessionLog::Write("GPU","shader trial confirmed result="+std::to_string(rc),true);
+                if(rc==0)nerfTrialStarted=false;
+            }
+            if(nerfWorkloadTrial && gl->Threaded()) {
+                const int rc=std::remove(nerfWorkloadMarker);
+                NerfCpu3Stage("concurrent_trial_confirmed",rc);
+                if(rc==0)nerfWorkloadTrial=false;
+            }
+            nerfGoodFrames=0;
+        }
+    }
+    if (nerfWorkloadRecovery""")
+# Log actual free kernel pools even if AppMgr rejects the budget query.
+p=vita/"NerfMemoryBudget.h"
+replace(p,"#include <psp2/appmgr.h>","#include <psp2/appmgr.h>\n#include <psp2/kernel/sysmem.h>")
+replace(p,'NerfSessionLog::Write("MEMORY",line,true);','''SceKernelFreeMemorySizeInfo freePools{};
+    freePools.size=sizeof(freePools);
+    const int freeResult=sceKernelGetFreeMemorySize(&freePools);
+    line+=" kernel_free_result="+std::to_string(freeResult);
+    if(freeResult>=0) line+=" kernel_user_free_bytes="+std::to_string(freePools.size_user)
+        +" kernel_cdram_free_bytes="+std::to_string(freePools.size_cdram)
+        +" kernel_phycont_free_bytes="+std::to_string(freePools.size_phycont);
+    NerfSessionLog::Write("MEMORY",line,true);''')
+# Keep optional original game music directory; never supply copyrighted
+# assets, and do not alter existing music configuration.
+replace(main,"NerfAssetPrefetch::Start(gameFolder);","""sceIoMkdir((gameFolder+"/Music").c_str(),0777);
+    NerfAssetPrefetch::Start(gameFolder);""")
+# Navigation attribution is independent of expensive VM probes. Only
+# format/log an outer call exceeding the configured budget. No work is
+# cancelled: script callers still receive the exact synchronous result.
+(vita/"NerfNavDetail.h").write_text(r'''#pragma once
+#include "NerfFrameMetrics.h"
+#include "VitaConfig.h"
+#include "Packages/Engine/Actors/UActor.h"
+namespace NerfNavDetail {
+struct Counts {
+    unsigned expanded=0,edges=0,requests=0,reachChecks=0,walkingSteps=0,
+        staticSweeps=0,staticHits=0,indexQueries=0,indexHits=0;
+};
+inline Counts counts;
+inline bool Active(){return NerfFrameMetrics::navDepth!=0;}
+struct Scope {
+    UActor* pawn;
+    const char* kind;
+    bool outer;
+    uint64_t start;
+    Scope(UActor* p,const char* k):pawn(p),kind(k),outer(NerfFrameMetrics::navDepth==1),
+        start(outer?NerfFrameMetrics::Now():0) {
+        if(outer) counts={};
+    }
+    ~Scope(){
+        static const bool on=VitaConfigInt("nav_detail",1)!=0;
+        static const uint64_t limit=uint64_t(std::max(0,VitaConfigInt("nav_budget_us",6000)));
+        if(!on || !outer)return;
+        const auto elapsed=NerfFrameMetrics::Now()-start;
+        if(elapsed<limit)return;
+        NerfSessionLog::Write("NAV","frame="+std::to_string(NerfFrameMetrics::frame)
+            +" actor="+pawn->Name.ToString()+" call="+kind+" us="+std::to_string(elapsed)
+            +" expanded="+std::to_string(counts.expanded)+" edges="+std::to_string(counts.edges)
+            +" paths="+std::to_string(counts.requests)+" reach_checks="+std::to_string(counts.reachChecks)
+            +" walk_steps="+std::to_string(counts.walkingSteps)
+            +" world_sweeps="+std::to_string(counts.staticSweeps)+" world_hits="+std::to_string(counts.staticHits)
+            +" incoming_queries="+std::to_string(counts.indexQueries)+" incoming_hits="+std::to_string(counts.indexHits));
+    }
+};
+}
+''')
+replace(pathfile,'#include "NerfFrameMetrics.h"','#include "NerfFrameMetrics.h"\n#include "NerfNavDetail.h"\n#include "NerfIncomingIndex.h"')
+for sig,kind in (
+("UPawn::FindPathToEndPoint(UNavigationPoint* start, int maxNodes)","FindPathToEndPoint"),
+("UPawn::FindRandomDest()","FindRandomDest"),
+("UPawn::FindPathTo(const vec3& aPoint, bool bSinglePath)","FindPathTo"),
+("UPawn::MarkReachableNavEndPoints()","MarkReachableNavEndPoints"),
+("UPawn::FindPathToward(UObject* anActor, bool singlePath)","FindPathToward"),
+("UPawn::FindClosestNavPoint(vec3 location)","FindClosestNavPoint"),
+("UPawn::FindBestInventoryPath(bool predictRespawns, float& outBestWeight)","FindBestInventoryPath"),
+):
+    replace(pathfile,sig+"\n{\n    NerfFrameMetrics::Nav navScope;",
+        sig+"\n{\n    NerfFrameMetrics::Nav navScope;\n    NerfNavDetail::Scope navDetail(this,\""+kind+"\");")
+replace(pathfile,"while (steps.size() < (size_t)maxNodes)\n\t{","while (steps.size() < (size_t)maxNodes)\n\t{\n        ++NerfNavDetail::counts.expanded;")
+replace(pathfile,"for (int specIndex : current->upstreamPaths())\n\t\t\t{","for (int specIndex : current->upstreamPaths())\n\t\t\t{\n                ++NerfNavDetail::counts.edges;")
+replace(pathfile,'NerfNavDetail::Scope navDetail(this,"FindPathToEndPoint");','NerfNavDetail::Scope navDetail(this,"FindPathToEndPoint");\n    ++NerfNavDetail::counts.requests;')
+# Index the original forward and pruned path lists once per read-only
+# walking reachability scan. The index includes negative results, unlike
+# the former reverse-link hint. Never persist across script callbacks.
+(vita/"NerfIncomingIndex.h").write_text(r'''#pragma once
+#include "VitaConfig.h"
+#include "Packages/Engine/Actors/NavigationPoint/UNavigationPoint.h"
+#include "Packages/Engine/Resources/Level/ULevel.h"
+#include <unordered_set>
+namespace NerfIncomingIndex {
+struct Scope;
+inline Scope* active=nullptr;
+struct Scope {
+    Scope* previous=nullptr;
+    const Array<LevelReachSpec>* specs=nullptr;
+    UNavigationPoint* head=nullptr;
+    float radius=0,height=0;
+    bool player=false,valid=false;
+    std::unordered_set<UNavigationPoint*> incoming;
+    Scope(UNavigationPoint* first,const Array<LevelReachSpec>& links,float r,float h,bool p,bool walking)
+        :previous(active),specs(&links),head(first),radius(r),height(h),player(p) {
+        static const bool on=VitaConfigInt("nav_incoming_index",1)!=0;
+        if(on && walking && first && links.size()<=65536) {
+            try {
+                incoming.reserve(std::min<size_t>(links.size(),4096));
+                size_t n=0;
+                for(auto* cur=first;cur;cur=cur->nextNavigationPoint()) {
+                    if(++n>8192){incoming.clear();return;}
+                    auto add=[&](auto list){
+                        for(int index:list){
+                            if(index<0 || size_t(index)>=links.size())break;
+                            const auto& s=links[index];
+                            if(s.endActor && !s.bPruned && s.collisionRadius>=r && s.collisionHeight>=h &&
+                               (p || !s.endActor->bPlayerOnly()))incoming.insert(s.endActor);
+                        }
+                    };
+                    add(cur->Paths());add(cur->PrunedPaths());
+                }
+                valid=true;
+                active=this;
+            } catch(...) {incoming.clear();}
+        }
+    }
+    ~Scope(){if(active==this)active=previous;}
+};
+inline bool Lookup(UNavigationPoint* goal,UNavigationPoint* first,const Array<LevelReachSpec>& links,
+                   float radius,float height,bool player,bool& result){
+    const auto* s=active;
+    if(!s || !s->valid || s->head!=first || s->specs!=&links ||
+       s->radius!=radius || s->height!=height || s->player!=player)return false;
+    result=s->incoming.find(goal)!=s->incoming.end();
+    return true;
+}
+}
+''')
+for kind in ("MarkReachableNavEndPoints","FindRandomDest"):
+    # Restrict scope to walking: ReachableWalking uses dry-run sweeps and
+    # restores Location. No script callbacks run in this endpoint scan.
+    replace(pathfile,'NerfNavDetail::Scope navDetail(this,"'+kind+'");',
+        'NerfNavDetail::Scope navDetail(this,"'+kind+'");\n    NerfIncomingIndex::Scope index(Level()->NavigationPointList(),XLevel()->ReachSpecs,CollisionRadius(),CollisionHeight(),bIsPlayer(),Physics()==PHYS_Walking);')
+replace(reach,'#include "VitaConfig.h"','#include "VitaConfig.h"\n#include "NerfNavDetail.h"\n#include "NerfIncomingIndex.h"')
+replace(reach,"bool UPawn::ActorReachable(UActor* anActor, bool checkNavpoint)\n{","bool UPawn::ActorReachable(UActor* anActor, bool checkNavpoint)\n{\n    if(NerfNavDetail::Active())++NerfNavDetail::counts.reachChecks;")
+replace(reach,"            if(hint) {","""            const bool indexed=NerfIncomingIndex::Lookup(navPoint,Level()->NavigationPointList(),XLevel()->ReachSpecs,
+                radius,height,bIsPlayer(),couldBeReachable);
+            if(indexed && NerfNavDetail::Active()) {
+                ++NerfNavDetail::counts.indexQueries;
+                if(couldBeReachable)++NerfNavDetail::counts.indexHits;
+            }
+            if(hint && !indexed) {""")
+replace(reach,"!couldBeReachable && cur != nullptr","!indexed && !couldBeReachable && cur != nullptr")
+walking=engine/"SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_ReachWalking.cpp"
+replace(walking,'#include "UPawn.h"','#include "UPawn.h"\n#include "NerfNavDetail.h"')
+replace(walking,"for (int iteration = 0; iteration < walkingSimulationMaxIterations; iteration++)\n\t{",
+    "for (int iteration = 0; iteration < walkingSimulationMaxIterations; iteration++)\n\t{\n        if(NerfNavDetail::Active())++NerfNavDetail::counts.walkingSteps;")
+# A persistent exact-key cache only for immutable level BSP AABB sweeps.
+# Movers and actors are traced on every call, even on a cache hit.
+# Restrict to navigation and small hit lists; the level epoch invalidates
+# model and BspNode pointers before any cross-map reuse.
+replace(trace,'#include "TraceTest.h"','#include "TraceTest.h"\n#include "NerfNavDetail.h"\n#include "NerfCacheBudget.h"\n#include "VitaLevelEpoch.h"\n#include <cstring>\n#include <vector>')
+replace(trace,"    const bool worthDispatch=candidate && (minWork==0 || estimate>=minWork);",
+    """    struct StaticEntry {
+        UModel* model=nullptr;
+        UActor* owner=nullptr;
+        int epoch=-1;
+        uint32_t key[9]{};
+        CollisionHitList hits;
+    };
+    static std::vector<StaticEntry> staticCache;
+    static const bool useCache=VitaConfigInt("nav_world_cache",1)!=0;
+    static const unsigned slots=unsigned(std::clamp(VitaConfigInt("nav_world_cache_slots",2048),128,4096));
+    StaticEntry* entry=nullptr;
+    uint32_t key[9]{};
+    bool cacheHit=false;
+    if(useCache && traceWorld && world.model && (radius!=0.0f || height!=0.0f) && NerfNavDetail::Active()) {
+        ++NerfNavDetail::counts.staticSweeps;
+        if(staticCache.empty() && NerfCacheBudget::CanAllocate(size_t(slots)*sizeof(StaticEntry))) {
+            try {staticCache.resize(slots);}catch(...){}
+        }
+        if(!staticCache.empty()){
+            const float values[]={from.x,from.y,from.z,to.x,to.y,to.z,height,radius};
+            std::memcpy(key,values,sizeof(values));key[8]=visibilityOnly?1u:0u;
+            uint32_t hash=2166136261u;
+            for(auto v:key) {hash^=v;hash*=16777619u;hash^=hash>>16;}
+            entry=&staticCache[hash%staticCache.size()];
+            cacheHit=entry->epoch==vitaLevelEpoch && entry->model==world.model && entry->owner==world.owner &&
+                std::memcmp(entry->key,key,sizeof(key))==0;
+            if(cacheHit){world.hits=entry->hits;++NerfNavDetail::counts.staticHits;}
+        }
+    }
+    const bool worthDispatch=!cacheHit && candidate && (minWork==0 || estimate>=minWork);""")
+replace(trace,"world.measure=candidate && (worthDispatch || (++sampleCounter&15u)==1u);",
+    "world.measure=!cacheHit && candidate && (worthDispatch || (++sampleCounter&15u)==1u);")
+replace(trace,"if(!dispatched || world.failed) world.Run();","""if(!cacheHit && (!dispatched || world.failed)) world.Run();
+            if(!cacheHit && entry && world.hits.end()-world.hits.begin()<=16) {
+                entry->model=world.model;entry->owner=world.owner;entry->epoch=vitaLevelEpoch;
+                std::memcpy(entry->key,key,sizeof(key));entry->hits=world.hits;
+            }""")
+# Parallelize only LightEffect routines which use the already-captured
+# scalar arguments and read-only arrays. No UActor is read by workers,
+# no GL commands, and no reordered accumulation between lights.
+effect=engine/"SurrealEngine/Light/LightEffect.cpp"
+replace(effect,'#include "LightEffect.h"','#include "LightEffect.h"\n#include "VitaJobs.h"\n#include "VitaConfig.h"')
+replace(effect,"\tuint8_t effect = light->LightEffect();\n\tif (effect <= LE_Unused)", """    uint8_t effect = light->LightEffect();
+    static const bool parallel=VitaConfigInt("light_jobs",1)!=0;
+    static const int minimum=std::clamp(VitaConfigInt("light_job_min_texels",768),256,8192);
+    const auto fn=effect<=LE_Unused?Effects[effect]:&LightEffect::NoneEffect;
+    if(parallel && args.size>=minimum && !VitaJobs::asyncActive &&
+       (fn==&LightEffect::NoneEffect || fn==&LightEffect::NonIncidenceEffect ||
+        fn==&LightEffect::CylinderEffect || fn==&LightEffect::ShellEffect)) {
+        struct Job {LightEffect* self;EffectFunc fn;LightEffectArgs args;};
+        Job job{this,fn,args};
+        VitaJobs::Run([](void* raw,int part){
+            auto& j=*static_cast<Job*>(raw);
+            auto a=j.args;
+            // Preserve the vectorized group's four-texel boundaries.
+            const int begin=part==0?0:((a.size*part/3)&~3);
+            const int end=part==2?a.size:((a.size*(part+1)/3)&~3);
+            a.size=end-begin;
+            a.locations+=begin;a.shadowmap+=begin;a.result+=begin;
+            a.light=nullptr;
+            (j.self->*j.fn)(&a);
+        },&job,3);
+        return;
+    }
+    if (effect <= LE_Unused)""")
+# Larger exact-key text measurement cache; no stale HUD content.
+p=font_h
+replace(p,"mutable NerfTextSize nerfTextSizes[32];","mutable NerfTextSize nerfTextSizes[128];")
+p.write_text(p.read_text().replace("std::hash<std::string>{}(text)&31","std::hash<std::string>{}(text)&127"))
+# Avoid querying/forcing queue synchronization when textures are nowhere
+# near their cap; the conservative atlas policy stays unchanged.
+replace(rd,"if(adaptive && (!selected || frameCount%120==0)) {",
+    "if(adaptive && (!selected || (frameCount%120==0 && textureBytes>=selected*3/4) || frameCount%1200==0)) {")
+print("B25: graphics trial recovery/confirmation, exact static sweep cache, scoped incoming index, detailed navigation attribution, pure light effects on workers, HUD cache and kernel pool telemetry.")
