@@ -1,0 +1,3 @@
+# Nerf LiveArea artwork
+
+Original WebP assets supplied by the project maintainer. `bg.webp` is the LiveArea background, `icon0.webp` the home bubble, and `startup.webp` the launch gate. `tools/make_nerf_livearea.py` converts these to indexed 8-bit PNG files (840×500, 128×128, 280×158), preserving the complete background artwork with extended top and bottom edges. The original square cover is used for the bubble, which the Vita system masks into a circle. The VPK build verifies the four packaged LiveArea files byte for byte. Local preparation requires Pillow (`python3 -m pip install Pillow==11.3.0`). No gameplay or workload changes in this artwork revision of B19.

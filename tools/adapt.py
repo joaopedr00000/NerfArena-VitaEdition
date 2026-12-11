@@ -26,10 +26,10 @@ for old, new in [
 ]:
     replace(cmake, old, new)
 
-# Repackage only engine resources, not the Harry Potter LiveArea assets.
+# Preserve upstream LiveArea packaging paths; prepare.sh overwrites all four files with Nerf artwork.
 shared = vita / "flipendo-vita.cmake"
 s = shared.read_text()
-s, count = re.subn(r"set\(VITA_VPK_FILES\s+FILE .*?template\.xml\)", "set(VITA_VPK_FILES)", s, count=1, flags=re.S)
+count = len(re.findall(r"set\(VITA_VPK_FILES\s+FILE .*?template\.xml\)", s, flags=re.S))
 assert count == 1, "upstream packaging layout changed"
 shared.write_text(s)
 resources = engine / "Resources"

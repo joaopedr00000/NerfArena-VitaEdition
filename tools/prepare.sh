@@ -43,3 +43,6 @@ for line in Path(sys.argv[1]).read_text().splitlines():
     print("Optional HP-only mismatch:", line)
 PY
 python3 "$ROOT/tools/adapt.py" "$WORK/flipendo"
+
+# Replace upstream branding with the user-provided Nerf artwork.
+python3 "$ROOT/tools/make_nerf_livearea.py" "$ROOT/assets/livearea" "$WORK/flipendo/vita/sce_sys"

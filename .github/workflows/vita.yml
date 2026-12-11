@@ -2,7 +2,7 @@ name: B19 - native Vita experimental build
 on:
   push:
     branches: [main]
-    paths: ['tools/**', '.github/workflows/vita.yml']
+    paths: ['tools/**', 'assets/livearea/**', '.github/workflows/vita.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,6 +12,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install LiveArea image converter
+        run: python3 -m pip install Pillow==11.3.0
       - name: Prepare pinned engine and port
         run: |
           mkdir -p work
@@ -38,7 +43,7 @@ jobs:
             cd build
             mv nerfvita.vpk NerfArena-Vita-B19.vpk
             sha256sum NerfArena-Vita-B19.vpk > NerfArena-Vita-B19.vpk.sha256
-            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita-B19.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.19\" in z.read(\"sce_sys/param.sfo\"); assert b\"NERF00001\" in z.read(\"sce_sys/param.sfo\")"
+            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita-B19.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.19\" in z.read(\"sce_sys/param.sfo\"); assert b\"NERF00001\" in z.read(\"sce_sys/param.sfo\")"
           ' 2>&1 | tee work/build.log
       - name: Diagnostics
         if: always()
