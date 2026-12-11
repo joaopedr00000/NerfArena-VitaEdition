@@ -70,7 +70,7 @@ config = (
     "tick_far_visible=0\nmesh_lod=0\nuwindow_natives=0\ngri_timer=0\n"
     "skin_cache_age=0\nskin_cache=1\nmesh_threads=2\nface_threads=1\n"
     "anim_threads=0\nparallel_vis=2\nentry_tick_rate=1\n"
-    "gl_thread=1\ngl_thread_core=2\ngl_thread_priority=96\nsurface_cache=1\nsurface_chunks=2\nsurface_batching=1\n"
+    "gl_thread=1\ngl_thread_core=2\ncapunlocker_auto=1\ngl_thread_priority=96\nsurface_cache=1\nsurface_chunks=2\nsurface_batching=1\n"
     "atlas_direct=1\natlas_pages=2\ntexture_budget_mb=24\n"
     "mesh_fast=1\ntrace_cache=1\nmover_trace=1\nbspinfo_cache=1\n"
     "lightmap_skip=1\nlightmap_incremental=1\ndynamic_light_list=1\n"
@@ -1709,3 +1709,77 @@ replace(loop, "if (nerfFrame > 12) return;", 'if (!VitaConfigInt("frame_trace",0
 # valid for both levels; report their combined counters as before.
 replace(level, "if (VitaProbes::nerfTickFrame % 120 == 1)", "if (this == engine->Level && (VitaProbes::nerfTickFrame % 120 <= 1))")
 print("B20: low-overhead profile, configurable delta guard and allocation-free navigation distance table; original bot ticks preserved.")
+
+
+# B20: optional CapUnlocker support. Test the actual CPU, not the
+# presence of a plugin file. No plugin installation or kernel writes.
+replace(rd, "static bool nerfWorkloadTrial=false;", """static bool nerfWorkloadTrial=false;
+static int NerfCore3Probe(SceSize, void*) {
+    SceKernelThreadInfo info{};
+    info.size=sizeof(info);
+    if (sceKernelGetThreadInfo(sceKernelGetThreadId(), &info)<0) return -1;
+    return info.currentCpuId;
+}
+static bool NerfCore3Available() {
+    if (!VitaConfigInt("capunlocker_auto",1)) {
+        LogMessage("B20 CPU3: disabled by configuration");
+        return false;
+    }
+    const SceUID thread=sceKernelCreateThread("nerf_cpu3_probe", NerfCore3Probe, 96, 16*1024, 0, 0x80000, nullptr);
+    if (thread<0) {
+        LogMessage("B20 CPU3: unavailable create=" + std::to_string(thread));
+        return false;
+    }
+    const int started=sceKernelStartThread(thread,0,nullptr);
+    if (started<0) {
+        sceKernelDeleteThread(thread);
+        LogMessage("B20 CPU3: unavailable start=" + std::to_string(started));
+        return false;
+    }
+    SceUInt timeout=100000;
+    int actual=-1;
+    const int waited=sceKernelWaitThreadEnd(thread,&actual,&timeout);
+    // No shared state or borrowed pointer is used by this tiny probe.
+    // If scheduling is delayed, deletion may fail; never wait indefinitely.
+    sceKernelDeleteThread(thread);
+    const bool ready=waited>=0 && actual==3;
+    LogMessage("B20 CPU3: " + std::string(ready?"available":"fallback")
+        + " actual=" + std::to_string(actual) + " wait=" + std::to_string(waited));
+    return ready;
+}""")
+replace(rd, """\t\tconst int masks[3] = { SCE_KERNEL_CPU_MASK_USER_0, SCE_KERNEL_CPU_MASK_USER_1, SCE_KERNEL_CPU_MASK_USER_2 };
+\t\tconst int mask = settings.glThreadCore >= 0 && settings.glThreadCore <= 2 ? masks[settings.glThreadCore] : 0;
+\t\tconst bool started = gl->Start(settings.glThreadPriority, mask);""", """        const int masks[4] = { SCE_KERNEL_CPU_MASK_USER_0, SCE_KERNEL_CPU_MASK_USER_1, SCE_KERNEL_CPU_MASK_USER_2, 0x80000 };
+        const int standardCore=settings.glThreadCore;
+        if (NerfCore3Available()) settings.glThreadCore=3;
+        const int mask=settings.glThreadCore>=0 && settings.glThreadCore<=3 ? masks[settings.glThreadCore] : 0;
+        bool started=gl->Start(settings.glThreadPriority,mask);
+        if (!started && settings.glThreadCore==3) {
+            settings.glThreadCore=standardCore;
+            const int fallbackMask=standardCore>=0 && standardCore<=2 ? masks[standardCore] : 0;
+            started=gl->Start(settings.glThreadPriority,fallbackMask);
+            LogMessage("B20 CPU3: GL startup failed; standard affinity restored");
+        }""")
+# Start may now be retried. Release every resource created by a failed
+# attempt; publish the thread ID only after successful start.
+replace(queue, "\t\t\tif (work < 0 || done < 0)\n\t\t\t\treturn false;", """            auto cleanup=[&]() {
+                if (work>=0) sceKernelDeleteSema(work);
+                if (done>=0) sceKernelDeleteSema(done);
+                work=done=-1;
+                nerfThreadId=-1;
+            };
+            if (work<0 || done<0) { cleanup(); return false; }""")
+replace(queue, """\t\t\tif (thread < 0)
+\t\t\t\treturn false;
+\t\t\tnerfThreadId=thread;
+\t\t\tQueue* self = this;
+\t\t\tif (sceKernelStartThread(thread, sizeof(self), &self) < 0)
+\t\t\t\treturn false;""", """            if (thread<0) { cleanup(); return false; }
+            Queue* self=this;
+            if (sceKernelStartThread(thread,sizeof(self),&self)<0) {
+                sceKernelDeleteThread(thread);
+                cleanup();
+                return false;
+            }
+            nerfThreadId=thread;""")
+print("B20: tested optional CPU3 GL affinity with standard-core fallback and startup cleanup.")
