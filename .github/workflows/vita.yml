@@ -1,4 +1,4 @@
-name: B24 - native Vita experimental build
+name: B25 - native Vita experimental build
 on:
   push:
     branches: [main]
@@ -59,21 +59,21 @@ jobs:
               echo "Vita ELF segment overlap with padding $pad; trying another alignment"
             done
             test "$built" = 1
-            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B24.elf \;
+            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B25.elf \;
             test -s build/nerfvita.vpk
             cd build
-            mv nerfvita.vpk NerfArena-Vita-B24.vpk
-            sha256sum NerfArena-Vita-B24.vpk > NerfArena-Vita-B24.vpk.sha256
-            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita-B24.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.24\" in z.read(\"sce_sys/param.sfo\"); import struct; s=z.read(\"sce_sys/param.sfo\"); k,d,n=struct.unpack_from(\"<III\",s,8); entries=[struct.unpack_from(\"<HHIII\",s,20+i*16) for i in range(n)]; a=[struct.unpack_from(\"<I\",s,d+e[4])[0] for e in entries if s[k+e[0]:].split(bytes([0]),1)[0]==b\"ATTRIBUTE2\"]; assert a==[12],a; assert b\"NERF00001\" in z.read(\"sce_sys/param.sfo\")"
+            mv nerfvita.vpk NerfArena-Vita-B25.vpk
+            sha256sum NerfArena-Vita-B25.vpk > NerfArena-Vita-B25.vpk.sha256
+            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita-B25.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.25\" in z.read(\"sce_sys/param.sfo\"); import struct; s=z.read(\"sce_sys/param.sfo\"); k,d,n=struct.unpack_from(\"<III\",s,8); entries=[struct.unpack_from(\"<HHIII\",s,20+i*16) for i in range(n)]; a=[struct.unpack_from(\"<I\",s,d+e[4])[0] for e in entries if s[k+e[0]:].split(bytes([0]),1)[0]==b\"ATTRIBUTE2\"]; assert a==[12],a; assert b\"NERF00001\" in z.read(\"sce_sys/param.sfo\")"
           ' 2>&1 | tee work/build.log
       - name: Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: B24-diagnostics
+          name: B25-diagnostics
           path: |
             work/*.log
-            work/nerfvita-B24.elf
+            work/nerfvita-B25.elf
             work/flipendo/vita/build/CMakeCache.txt
             work/flipendo/vita/build/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
@@ -81,10 +81,10 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: NerfArena-Vita-B24-experimental
+          name: NerfArena-Vita-B25-experimental
           path: |
-            work/flipendo/vita/build/NerfArena-Vita-B24.vpk
-            work/flipendo/vita/build/NerfArena-Vita-B24.vpk.sha256
+            work/flipendo/vita/build/NerfArena-Vita-B25.vpk
+            work/flipendo/vita/build/NerfArena-Vita-B25.vpk.sha256
             tools/prepare.sh
             tools/adapt.py
           if-no-files-found: error
