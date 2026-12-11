@@ -3358,3 +3358,301 @@ replace(rd,"glVertexAttribPointer(i,i==4?2:3,GL_FLOAT,GL_FALSE,sizeof(NerfGpuVer
 replace(rd,"    glUseProgram(0);\n    glEnableClientState(GL_VERTEX_ARRAY);",
     "    glUseProgram(0);\n    if(vbo)glBindBuffer(GL_ARRAY_BUFFER,0);\n    glEnableClientState(GL_VERTEX_ARRAY);")
 print("B26: bounded three-package read-ahead, class prewarm, exact endpoint-selection optimization and opt-in persistent programmable VBOs.")
+
+
+# B27: replace repeated inventory searches by one shared directed graph
+# search. Keep old mode and an A/B verification mode; all other path
+# entry points retain their original implementation.
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B26.cfg","render-B27.cfg")
+        .replace("workload-B26.pending","workload-B27.pending")
+        .replace("gpu-B26-trial.pending","gpu-B27-trial.pending"))
+replace(main,"nerfvita B26: main started","nerfvita B27: main started")
+replace(main,"B26 profile: ux0:data/nerfvita/render-B27.cfg","B27 profile: ux0:data/nerfvita/render-B27.cfg")
+h=vita/"NerfSessionLog.h"
+h.write_text(h.read_text().replace("B26-Performance","B27-SharedRoutes").replace("nerf-B26","nerf-B27"))
+main.write_text(main.read_text().replace("nerf-B26","nerf-B27"))
+replace(cmake,'"Nerf Arena Blast B26"','"Nerf Arena Blast B27"')
+replace(cmake,'"00.26"','"00.27"')
+cfg.write_text(cfg.read_text()+"inventory_route_mode=1\ninventory_route_verify_every=0\nhud_asset_learning=1\nhud_asset_prewarm_mb=12\nhud_asset_prewarm_count=96\n")
+# Pure numerical solver, no UObject access. The CSR graph is supplied
+# in the original reachspec direction; nonnegative distances only.
+(vita/"NerfRouteSolver.h").write_text(r'''#pragma once
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <queue>
+#include <utility>
+#include <vector>
+namespace NerfRouteSolver {
+struct Edge {unsigned to; int32_t cost;};
+inline constexpr int64_t Inf=std::numeric_limits<int64_t>::max()/4;
+struct Result {
+    std::vector<int64_t> distance;
+    std::vector<int> parent;
+    unsigned visited=0,edges=0;
+};
+inline Result Solve(const std::vector<unsigned>& offsets,const std::vector<Edge>& edges,
+                    const std::vector<unsigned>& seeds) {
+    Result r;
+    if(offsets.empty())return r;
+    const size_t n=offsets.size()-1;
+    r.distance.assign(n,Inf);r.parent.assign(n,-1);
+    using Q=std::pair<int64_t,unsigned>;
+    std::priority_queue<Q,std::vector<Q>,std::greater<Q>> heap;
+    for(unsigned i:seeds)if(i<n && r.distance[i]!=0){r.distance[i]=0;heap.emplace(0,i);}
+    while(!heap.empty()){
+        const auto q=heap.top();heap.pop();
+        const unsigned u=q.second;
+        if(q.first!=r.distance[u])continue;
+        ++r.visited;
+        for(unsigned j=offsets[u];j<offsets[u+1];++j){
+            const auto e=edges[j];++r.edges;
+            if(e.to>=n || e.cost<0)continue;
+            const int64_t d=q.first+e.cost;
+            if(d<r.distance[e.to]){
+                r.distance[e.to]=d;r.parent[e.to]=int(u);heap.emplace(d,e.to);
+            }
+        }
+    }
+    return r;
+}
+}
+''')
+# Snapshot only the navigation topology and eligibility, not item desire.
+# Build fresh per inventory query so changing paths and dimensions are
+# reflected; no cached UObject pointer survives this call.
+replace(pathfile,'#include "NerfIncomingIndex.h"','#include "NerfIncomingIndex.h"\n#include "NerfRouteSolver.h"\n#include <unordered_map>')
+replace(pathfile,"UObject* UPawn::FindBestInventoryPath(bool predictRespawns, float& outBestWeight)",
+r'''namespace {
+struct NerfInventoryRoutes {
+    std::vector<UNavigationPoint*> nodes;
+    std::unordered_map<UNavigationPoint*,unsigned> ids;
+    NerfRouteSolver::Result result;
+    bool valid=false;
+    int radius=0,height=0;
+    bool player=false;
+    bool Build(UPawn* pawn) {
+        radius=int(pawn->CollisionRadius());height=int(pawn->CollisionHeight());player=pawn->bIsPlayer();
+        const auto& specs=pawn->XLevel()->ReachSpecs;
+        for(auto* n=pawn->Level()->NavigationPointList();n;n=n->nextNavigationPoint()){
+            if(nodes.size()>=8192 || !ids.emplace(n,unsigned(nodes.size())).second)return false;
+            nodes.push_back(n);
+        }
+        if(nodes.empty() || specs.size()>65536)return false;
+        std::vector<unsigned> seeds,offsets(nodes.size()+1,0);
+        struct Link {unsigned from,to;int32_t cost;};
+        std::vector<Link> links;
+        links.reserve(specs.size());
+        for(unsigned to=0;to<nodes.size();++to){
+            auto* n=nodes[to];
+            if(n->bPlayerOnly() && !player)continue;
+            if(n->bEndPoint()){seeds.push_back(to);continue;}
+            // This is the exact adjacency used by the old reverse walk.
+            for(int si:n->upstreamPaths()){
+                if(si<0 || size_t(si)>=specs.size())break;
+                const auto& s=specs[si];
+                if(s.bPruned || s.collisionRadius<radius || s.collisionHeight<height)continue;
+                if(!s.startActor || (s.startActor->bPlayerOnly() && !player))continue;
+                // Negative/zero edges and missing linked nodes retain
+                // the historical algorithm instead of changing semantics.
+                if(s.distance<=0)return false;
+                auto it=ids.find(s.startActor);
+                if(it==ids.end())return false;
+                links.push_back({it->second,to,s.distance});
+                if(links.size()>131072)return false;
+                ++offsets[it->second+1];
+            }
+        }
+        if(seeds.empty())return false;
+        for(size_t i=1;i<offsets.size();++i)offsets[i]+=offsets[i-1];
+        auto cursor=offsets;
+        std::vector<NerfRouteSolver::Edge> edges(links.size());
+        for(const auto& e:links)edges[cursor[e.from]++]={e.to,e.cost};
+        result=NerfRouteSolver::Solve(offsets,edges,seeds);
+        valid=true;return true;
+    }
+    bool Get(UPawn* pawn,UNavigationPoint* target,Array<UNavigationPoint*>& path,int32_t& distance) const {
+        if(!valid || radius!=int(pawn->CollisionRadius()) || height!=int(pawn->CollisionHeight()) ||
+           player!=bool(pawn->bIsPlayer()))return false;
+        const auto it=ids.find(target);
+        if(it==ids.end())return false;
+        unsigned i=it->second;
+        const auto d=result.distance[i];
+        if(d==NerfRouteSolver::Inf || d>INT32_MAX)return false;
+        distance=int32_t(d);
+        // Original special case: target already directly reachable.
+        if(target->bEndPoint()){path.push_back(target);distance=0;return true;}
+        std::vector<unsigned> reverse;
+        for(int p=result.parent[i];p>=0;p=result.parent[p]){
+            if(reverse.size()>=nodes.size())return false;
+            reverse.push_back(unsigned(p));
+        }
+        if(reverse.empty() || !nodes[reverse.back()]->bEndPoint())return false;
+        // Same near-node clearing rule as the old path extraction.
+        for(auto it2=reverse.rbegin();it2!=reverse.rend();++it2){
+            auto* n=nodes[*it2];
+            const vec3 diff=n->Location()-pawn->Location();
+            if(dot(diff,diff)<float(radius)*float(radius) && std::abs(diff.z)<float(height))path.clear();
+            else path.push_back(n);
+        }
+        path.push_back(target);
+        return true;
+    }
+};
+}
+UObject* UPawn::FindBestInventoryPath(bool predictRespawns, float& outBestWeight)''')
+replace(pathfile,"\tfloat bestWeight = 0.0f;\n\tUInventorySpot* bestSpot = nullptr;",
+    """    static const int routeMode=VitaConfigInt("inventory_route_mode",1);
+    static const unsigned verifyEvery=unsigned(std::max(0,VitaConfigInt("inventory_route_verify_every",0)));
+    static unsigned query=0;
+    ++query;
+    NerfInventoryRoutes sharedRoutes;
+    const auto routeStart=NerfFrameMetrics::Now();
+    if(routeMode!=0){
+        try{sharedRoutes.Build(this);}catch(...){sharedRoutes.valid=false;}
+    }
+    const auto graphUs=NerfFrameMetrics::Now()-routeStart;
+    unsigned sharedCount=0,fallbackCount=0,compared=0,different=0;
+\tfloat bestWeight = 0.0f;
+\tUInventorySpot* bestSpot = nullptr;""")
+replace(pathfile,"\t\t\tauto [path, pathDist] = FindPathToEndPoint(invSpot, 1000);",
+    """            Array<UNavigationPoint*> path;
+            int32_t pathDist=0;
+            bool shared=false;
+            if(routeMode!=0) {
+                try{shared=sharedRoutes.Get(this,invSpot,path,pathDist);}catch(...){shared=false;}
+            }
+            if(shared){
+                ++sharedCount;
+                if(routeMode==2 || (verifyEvery && query%verifyEvery==0)){
+                    auto old=FindPathToEndPoint(invSpot,1000);++compared;
+                    if(old.second!=pathDist || old.first!=path)++different;
+                    // Verification mode preserves original gameplay.
+                    if(routeMode==2){path=std::move(old.first);pathDist=old.second;}
+                }
+            } else {
+                ++fallbackCount;
+                auto old=FindPathToEndPoint(invSpot,1000);
+                path=std::move(old.first);pathDist=old.second;
+            }""")
+replace(pathfile,"\tif (bestSpot)\n\t{\n\t\toutBestWeight = bestWeight;",
+    """    if(query%32==1 || different || !sharedRoutes.valid){
+        NerfSessionLog::Write("ROUTES","frame="+std::to_string(NerfFrameMetrics::frame)+
+            " mode="+std::to_string(routeMode)+" nodes="+std::to_string(sharedRoutes.nodes.size())+
+            " graph_us="+std::to_string(graphUs)+" expanded="+std::to_string(sharedRoutes.result.visited)+
+            " edges="+std::to_string(sharedRoutes.result.edges)+" shared="+std::to_string(sharedCount)+
+            " fallback="+std::to_string(fallbackCount)+" compared="+std::to_string(compared)+
+            " different="+std::to_string(different));
+    }
+\tif (bestSpot)
+\t{
+\t\toutBestWeight = bestWeight;""")
+# Validate the solver during preparation with a deterministic host-side
+# test, including direction, disconnected vertices and multiple seeds.
+test=vita/"NerfRouteSolverTest.cpp"
+test.write_text(r'''#include "NerfRouteSolver.h"
+#include <cassert>
+int main(){
+    using namespace NerfRouteSolver;
+    std::vector<unsigned> offsets{0,2,3,4,4,5,5};
+    std::vector<Edge> edges{{1,8},{2,2},{3,1},{1,1},{3,2}};
+    auto r=Solve(offsets,edges,{0,4});
+    assert(r.distance[0]==0 && r.distance[1]==3 && r.distance[2]==2);
+    assert(r.distance[3]==2 && r.parent[3]==4 && r.distance[5]==Inf);
+    assert(r.parent[1]==2 && r.parent[2]==0);
+    return 0;
+}
+''')
+# Learn actual package exports touched by PostRender. Store only names,
+# references and bounded byte estimates; no private data or raw assets.
+# Replay on later map loads on the engine thread, before regular play.
+(vita/"NerfHudWarm.h").write_text(r'''#pragma once
+#include "NerfSessionLog.h"
+#include "NerfCacheBudget.h"
+#include "NerfFrameMetrics.h"
+#include <array>
+#include <cstdio>
+#include <string>
+#include <vector>
+#include <algorithm>
+namespace NerfHudWarm {
+struct Item {std::string package;int ref;int bytes;};
+inline std::vector<Item> learned;
+inline bool active=false,replaying=false,dirty=false,loaded=false;
+inline constexpr const char* Manifest=VITA_DATA_ROOT "/hud-assets-v1.txt";
+inline bool Enabled(){static const bool enabled=VitaConfigInt("hud_asset_learning",1)!=0;return enabled;}
+struct Scope {
+    Scope(){active=true;}
+    ~Scope(){active=false;}
+};
+inline bool SafeName(const std::string& n){
+    return !n.empty() && n.size()<=80 && n.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")==std::string::npos;
+}
+inline void Add(const std::string& package,int ref,int bytes) {
+    if(!Enabled() || !active || replaying || ref<=0 || bytes<=0 || bytes>4*1024*1024 ||
+       learned.size()>=96 || !SafeName(package))return;
+    for(const auto& v:learned)if(v.package==package && v.ref==ref)return;
+    learned.push_back({package,ref,bytes});dirty=true;
+    NerfSessionLog::Write("HUD_ASSET",package+" ref="+std::to_string(ref)+" bytes="+std::to_string(bytes));
+}
+inline void Load(){
+    if(loaded)return;loaded=true;
+    if(FILE* f=std::fopen(Manifest,"r")){
+        char n[81];int ref,bytes;
+        while(learned.size()<96 && std::fscanf(f,"%80s %d %d",n,&ref,&bytes)==3)
+            if(SafeName(n) && ref>0 && bytes>0 && bytes<=4*1024*1024)learned.push_back({n,ref,bytes});
+        std::fclose(f);
+    }
+}
+inline void Save(){
+    if(!dirty)return;
+    const std::string tmp=std::string(Manifest)+".tmp";
+    if(FILE* f=std::fopen(tmp.c_str(),"w")){
+        bool ok=true;
+        for(const auto& v:learned)if(std::fprintf(f,"%s %d %d\n",v.package.c_str(),v.ref,v.bytes)<0)ok=false;
+        if(std::fclose(f)!=0)ok=false;
+        if(ok && std::rename(tmp.c_str(),Manifest)==0)dirty=false;
+    }
+}
+template<class F> inline void Warm(F fn){
+    if(!Enabled())return;
+    Load();Save();replaying=true;
+    const size_t limit=size_t(std::clamp(VitaConfigInt("hud_asset_prewarm_mb",12),0,24))*1048576u;
+    const size_t count=size_t(std::clamp(VitaConfigInt("hud_asset_prewarm_count",96),0,96));
+    size_t bytes=0,done=0;
+    const auto start=NerfFrameMetrics::Now();
+    for(const auto& v:learned){
+        if(done>=count || size_t(v.bytes)>limit-bytes || !NerfCacheBudget::CanAllocate(v.bytes))break;
+        try{if(fn(v)){bytes+=v.bytes;++done;}}catch(...){}
+    }
+    replaying=false;
+    NerfSessionLog::Write("HUD_ASSET","prewarmed="+std::to_string(done)+" bytes="+std::to_string(bytes)+
+        " us="+std::to_string(NerfFrameMetrics::Now()-start));
+}
+}
+''')
+# Only learn non-map asset packages. Validate export size on replay;
+# never warm arbitrary map actors or run rendering in a worker.
+packagecpp=engine/"SurrealEngine/Package/Package.cpp"
+replace(packagecpp,'#include "Package.h"','#include "Package.h"\n#include "NerfHudWarm.h"')
+replace(packagecpp,"std::unique_ptr<uint64_t[]> buffer(new uint64_t[(entry.ObjSize + 7) / 8]);",
+    """if(NerfHudWarm::active && (GetPackageFileExtension()==".utx" || GetPackageFileExtension()==".u" ||
+            GetPackageFileExtension()=="utx" || GetPackageFileExtension()=="u"))
+            NerfHudWarm::Add(GetPackageName().ToString(),index+1,entry.ObjSize);
+        std::unique_ptr<uint64_t[]> buffer(new uint64_t[(entry.ObjSize + 7) / 8]);""")
+replace(render,'#include "NerfFrameMetrics.h"','#include "NerfFrameMetrics.h"\n#include "NerfHudWarm.h"')
+replace(render,"{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::postRender); VITA_TIMER(Hud); PostRender(); }",
+    "{ NerfHudWarm::Scope warm; NerfFrameMetrics::Scope perf(NerfFrameMetrics::postRender); VITA_TIMER(Hud); PostRender(); }")
+replace(loop,'#include "NerfFrameMetrics.h"','#include "NerfFrameMetrics.h"\n#include "NerfHudWarm.h"')
+replace(loop,'if(LevelPackage->GetPackageName().ToString()=="PM-Amateur") {',
+    '''NerfHudWarm::Warm([&](const NerfHudWarm::Item& item){
+            auto* pkg=packages->GetPackage(item.package);
+            auto* entry=pkg->GetExportEntry(item.ref);
+            if(!entry || entry->ObjSize!=item.bytes)return false;
+            return pkg->GetUObject(item.ref)!=nullptr;
+        });
+        if(LevelPackage->GetPackageName().ToString()=="PM-Amateur") {''')
+# Avoid persistent GPU geometry experimentation changing the validated
+# default: B26's exact-payload VBO implementation remains opt-in.
+print("B27: shared directed inventory route solver, original/verification modes, HUD export learning and bounded map-load warmup.")
