@@ -1416,3 +1416,68 @@ replace(rd,"            for(int i=0;i<3;++i) {\n                SceKernelThreadI
 # More frequent reevaluation after changing camera position is useful,
 # but leave long hold time intact to avoid extra trial overhead.
 print("B19: concurrent GL submission, adaptive BSP visibility, isolated engine affinity and four-thread CPU telemetry.")
+
+
+# B19 tick diagnosis: reuse upstream sampled class timers, keeping gameplay
+# and the standard profile unchanged. Measure only actor->Tick, not owner
+# recursion, heap queries, class lookup or formatting. Bounded spike logging.
+probes = vita / "VitaProbes.h"
+replace(probes, "\t\tlong long heapBytes = 0;", "\t\tuint64_t nerfMaxUs = 0;\n\t\tunsigned nerfPopulation = 0;\n\t\tlong long heapBytes = 0;")
+replace(probes, "\tinline ClassTime* currentClass = nullptr;", """    inline uint64_t nerfTickFrame = 0;
+    inline float nerfElapsed = 0.0f;
+    inline unsigned nerfPopulation = 0;
+    inline unsigned nerfSpikeLogged = 0;
+\tinline ClassTime* currentClass = nullptr;""")
+replace(level, "\t\tconst uint64_t start = VitaProbes::Now();\n\t\tVitaProbes::currentClass", "\t\tVitaProbes::currentClass")
+replace(level, "\t\tactor->Tick(elapsed);\n\t\tif (VitaTimers::heapProbe == 1)", """        const uint64_t start = VitaProbes::Now();
+\t\tactor->Tick(elapsed);
+        const uint64_t nerfTickUs = VitaProbes::Now() - start;
+\t\tif (VitaTimers::heapProbe == 1)""")
+replace(level, "\t\tentry.us += (double)(VitaProbes::Now() - start);\n\t\tentry.calls++;", """        entry.us += double(nerfTickUs);
+        entry.calls++;
+        if (nerfTickUs > entry.nerfMaxUs) entry.nerfMaxUs = nerfTickUs;
+        if (nerfTickUs > 10000 && VitaProbes::nerfSpikeLogged < 16)
+        {
+            ++VitaProbes::nerfSpikeLogged;
+            LogMessage("B19 TICK SPIKE level_frame=" + std::to_string(VitaProbes::nerfTickFrame)
+                + " us=" + std::to_string(nerfTickUs)
+                + " delta_ms=" + std::to_string(elapsed * 1000.0f)
+                + " class=" + cls->Name.ToString()
+                + " actor=" + actor->Name.ToString()
+                + " state_after=" + actor->GetStateName().ToString());
+        }""")
+replace(level, "void ULevel::Tick(float elapsed, bool gamePaused)\n{", """void ULevel::Tick(float elapsed, bool gamePaused)
+{
+#ifdef __vita__
+    if (VitaProbes::wanted)
+    {
+        ++VitaProbes::nerfTickFrame;
+        VitaProbes::nerfElapsed = elapsed;
+        if (VitaProbes::nerfTickFrame % 120 == 1)
+        {
+            VitaProbes::nerfSpikeLogged = 0;
+            VitaProbes::nerfPopulation = 0;
+            for (auto& item : VitaProbes::classTimes) item.second.nerfPopulation = 0;
+            for (UActor* actor : Actors)
+            {
+                if (!actor || actor->bDeleteMe()) continue;
+                ++VitaProbes::nerfPopulation;
+                auto& stat = VitaProbes::classTimes[actor->Class];
+                if (stat.name.empty()) stat.name = actor->Class->Name.ToString();
+                ++stat.nerfPopulation;
+            }
+        }
+    }
+#endif""")
+replace(rd, 'snprintf(head, sizeof(head), "VitaRenderDevice: ticks by class, ms per frame (actors per frame): all %.1f (%.0f);", tickTotal / 1000.0 / ns, tickCalls / ns);', '''snprintf(head, sizeof(head), "VitaRenderDevice: ticks by class, ms/frame (calls/frame): all %.1f (%.0f);", tickTotal / 1000.0 / ns, tickCalls / ns);''')
+replace(rd, 'std::string ticks = head;', '''std::string ticks = head;
+                ticks += " level_frame=" + std::to_string(VitaProbes::nerfTickFrame)
+                    + " delta_ms=" + std::to_string(VitaProbes::nerfElapsed * 1000.0f)
+                    + " population_snapshot=" + std::to_string(VitaProbes::nerfPopulation) + ";";''')
+replace(rd, 'char part[160];\n\t\t\t\t\tsnprintf(part, sizeof(part), " %s %.2f (%.0f) [event %.2f, physics %.2f];", classes[i]->name.c_str(), classes[i]->us / 1000.0 / ns,\n\t\t\t\t\t\tclasses[i]->calls / ns, classes[i]->eventUs / 1000.0 / ns, classes[i]->physicsUs / 1000.0 / ns);', '''char part[256];
+                    snprintf(part, sizeof(part), " %s %.2f (%.0f) [event %.2f, physics %.2f, max_us %llu, population %u];",
+                        classes[i]->name.c_str(), classes[i]->us / 1000.0 / ns,
+                        classes[i]->calls / ns, classes[i]->eventUs / 1000.0 / ns, classes[i]->physicsUs / 1000.0 / ns,
+                        static_cast<unsigned long long>(classes[i]->nerfMaxUs), classes[i]->nerfPopulation);''')
+replace(rd, "\t\t\t\t\tit.second.eventUs = it.second.physicsUs = 0.0;", "\t\t\t\t\tit.second.eventUs = it.second.physicsUs = 0.0;\n\t\t\t\t\tit.second.nerfMaxUs = 0;")
+print("B19: optional tick class peak times, elapsed, population and bounded actor spike attribution.")
