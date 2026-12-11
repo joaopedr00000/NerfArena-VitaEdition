@@ -4700,5 +4700,5 @@ replace(p,"    reload();\n    phaseBegin=NerfFrameMetrics::Now();",
 replace(p,"#include <string>","#include <string>\n#include <exception>")
 replace(loop,'LoadMap(UnrealURL("PM-Amateur.nrf?Game=NerfI.DeathMatchGame?Name=Player1?Class=NerfKids.Ted?team=0?Difficulty=1"),{});',
     '''LoadMap(UnrealURL(GetDefaultURL("PM-Amateur.nrf"),
-                "PM-Amateur.nrf?Game=NerfI.DeathMatchGame?Name=Player1?Class=NerfKids.Ted?team=0?Difficulty=1"),{});''')
+                UnrealURL("PM-Amateur.nrf?Game=NerfI.DeathMatchGame?Name=Player1?Class=NerfKids.Ted?team=0?Difficulty=1")),{});''')
 print("LAB02: private asset staging, explicit startup validation, delayed travel after 120 frames and durable travel checkpoints.")
