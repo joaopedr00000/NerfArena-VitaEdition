@@ -4117,3 +4117,159 @@ replace(rd,"for(unsigned i=0;i<8;++i){\n        auto& e=nerfVbo[(nerfVboNext+i)&
 replace(rd,"try{e.data.assign(p.vertices,p.vertices+p.count);}catch(...){}\n        nerfVboNext=(nerfVboNext+i+1)&7u;break;",
     "try{e.data.assign(p.vertices,p.vertices+p.count);e.fingerprint=fingerprint;}catch(...){}\n        nerfVboNext=(nerfVboNext+i+1)&31u;break;")
 print("B28: exact per-light results, separable binary shadow blur, reachability and disconnected route shortcut, larger HUD and GPU vertex cache, VM conversions.")
+
+
+# Persist only stable, exact-input illumination cache entries. Read at
+# boot and write on clean exit, never during a match. Limit the on-disk
+# cache to 8 MiB and reject malformed/truncated entries.
+p=vita/"NerfLightCache.h"
+replace(p,"#include <algorithm>","#include <algorithm>\n#include <cstdio>")
+replace(p,"    bool valid=false;\n    Key key{};","    bool valid=false,stable=false;\n    Key key{};")
+replace(p,"inline unsigned calls=0,hits=0,stores=0;",
+    """inline unsigned calls=0,hits=0,stores=0;
+inline bool dirty=false;
+inline constexpr const char* Disk=VITA_DATA_ROOT "/illumination-cache-B28.bin";
+inline uint32_t HashSlot(const Key& key,const float* points,const float* shadow);""")
+replace(p,"struct Scope {",r'''inline uint32_t HashSlot(const Key& key,const float* points,const float* shadow){
+    uint32_t hash=Mix(2166136261u,&key,sizeof(key));
+    for(int i:{0,key.n/2,key.n-1}){
+        hash=Mix(hash,points+i*3,3*sizeof(float));
+        hash=Mix(hash,shadow+i,sizeof(float));
+    }
+    return hash%entries.size();
+}
+inline void Load(){
+    static const bool enabled=VitaConfigInt("light_disk_cache",1)!=0;
+    if(!enabled)return;
+    FILE* f=std::fopen(Disk,"rb");
+    if(!f)return;
+    uint32_t magic=0,version=0,count=0,loaded=0;
+    size_t total=0;
+    const bool valid=std::fread(&magic,4,1,f)==1 && std::fread(&version,4,1,f)==1 &&
+        std::fread(&count,4,1,f)==1 && magic==0x4e4c4338u && version==1 && count<=entries.size();
+    if(valid)for(uint32_t i=0;i<count;++i){
+        Entry e;
+        if(std::fread(&e.key,sizeof(Key),1,f)!=1 || e.key.n<32 || e.key.n>4096)break;
+        const size_t n=size_t(e.key.n),bytes=n*5*sizeof(float);
+        if(bytes>8u*1024*1024-total || !NerfCacheBudget::CanAllocate(bytes))break;
+        try{
+            e.points.resize(n*3);e.shadow.resize(n);e.result.resize(n);
+        }catch(...){break;}
+        uint32_t expected=0;
+        if(std::fread(e.points.data(),sizeof(float),n*3,f)!=n*3 ||
+           std::fread(e.shadow.data(),sizeof(float),n,f)!=n ||
+           std::fread(e.result.data(),sizeof(float),n,f)!=n ||
+           std::fread(&expected,4,1,f)!=1)break;
+        uint32_t hash=Mix(2166136261u,&e.key,sizeof(Key));
+        hash=Mix(hash,e.points.data(),n*3*sizeof(float));
+        hash=Mix(hash,e.shadow.data(),n*sizeof(float));
+        hash=Mix(hash,e.result.data(),n*sizeof(float));
+        if(hash!=expected)continue;
+        e.valid=e.stable=true;
+        const auto slot=HashSlot(e.key,e.points.data(),e.shadow.data());
+        entries[slot]=std::move(e);total+=bytes;++loaded;
+    }
+    std::fclose(f);
+    NerfSessionLog::Write("LIGHT_CACHE","disk_loaded="+std::to_string(loaded)+" bytes="+std::to_string(total),true);
+}
+inline void Save(){
+    static const bool enabled=VitaConfigInt("light_disk_cache",1)!=0;
+    if(!enabled || !dirty)return;
+    const std::string tmp=std::string(Disk)+".tmp";
+    FILE* f=std::fopen(tmp.c_str(),"wb");
+    if(!f)return;
+    const uint32_t magic=0x4e4c4338u,version=1;
+    uint32_t count=0;
+    size_t total=0;
+    bool ok=std::fwrite(&magic,4,1,f)==1 && std::fwrite(&version,4,1,f)==1 && std::fwrite(&count,4,1,f)==1;
+    for(const auto& e:entries){
+        if(!ok)break;
+        if(!e.valid || !e.stable || e.key.n>4096)continue;
+        const size_t n=size_t(e.key.n),bytes=n*5*sizeof(float);
+        if(bytes>8u*1024*1024-total)continue;
+        uint32_t hash=Mix(2166136261u,&e.key,sizeof(Key));
+        hash=Mix(hash,e.points.data(),n*3*sizeof(float));
+        hash=Mix(hash,e.shadow.data(),n*sizeof(float));
+        hash=Mix(hash,e.result.data(),n*sizeof(float));
+        ok=std::fwrite(&e.key,sizeof(Key),1,f)==1 &&
+            std::fwrite(e.points.data(),sizeof(float),n*3,f)==n*3 &&
+            std::fwrite(e.shadow.data(),sizeof(float),n,f)==n &&
+            std::fwrite(e.result.data(),sizeof(float),n,f)==n &&
+            std::fwrite(&hash,4,1,f)==1;
+        if(ok){++count;total+=bytes;}
+    }
+    if(ok)ok=std::fseek(f,8,SEEK_SET)==0 && std::fwrite(&count,4,1,f)==1;
+    if(std::fclose(f)!=0)ok=false;
+    if(ok && std::rename(tmp.c_str(),Disk)==0)dirty=false;
+    NerfSessionLog::Write("LIGHT_CACHE","disk_saved="+std::to_string(count)+" bytes="+std::to_string(total)+
+        " success="+std::to_string(!dirty),true);
+}
+struct Scope {''')
+replace(p,"    bool hit=false;\n    Scope(int effect,int n,",
+    "    bool hit=false,stable=false;\n    Scope(int effect,int n,")
+replace(p,"float lx,float ly,float lz,float nx,float ny,float nz,float rad,float inv,float inv2) {",
+    "float lx,float ly,float lz,float nx,float ny,float nz,float rad,float inv,float inv2,bool keep) {\n        stable=keep;")
+replace(p,"            slot->valid=true;++stores;",
+    "            slot->valid=true;slot->stable=stable;if(stable)dirty=true;++stores;")
+replace(effect,"args.N.x,args.N.y,args.N.z,args.radius,args.invRadius,args.invRadiusSquared);",
+    "args.N.x,args.N.y,args.N.z,args.radius,args.invRadius,args.invRadiusSquared,light->bStatic() || light->bNoDelete());")
+cfg.write_text(cfg.read_text()+"light_disk_cache=1\n")
+replace(main,'#include "NerfHudWarm.h"','#include "NerfHudWarm.h"\n#include "NerfLightCache.h"')
+replace(main,"    NerfAssetPrefetch::Start(gameFolder);","    NerfLightCache::Load();\n    NerfAssetPrefetch::Start(gameFolder);")
+replace(main,"NerfHudWarm::Save();\n    NerfSessionLog::Write",
+    "NerfHudWarm::Save();\n    NerfLightCache::Save();\n    NerfSessionLog::Write")
+# Share the actual fast shadow math with a deterministic host test.
+(vita/"NerfShadowBlur.h").write_text(r'''#pragma once
+#include <algorithm>
+#include <cstdint>
+namespace NerfShadowBlur {
+inline void Horizontal(const uint8_t* row,uint8_t* out,int width){
+    auto bit=[&](int x){return unsigned((row[x>>3]>>(x&7))&1);};
+    unsigned left=bit(0),mid=left;
+    for(int x=0;x<width;++x){
+        const unsigned right=bit(std::min(x+1,width-1));
+        out[x]=uint8_t(left+2*mid+right);left=mid;mid=right;
+    }
+}
+inline void Vertical(const uint8_t* top,const uint8_t* mid,const uint8_t* bot,float* dst,int width){
+    for(int x=0;x<width;++x)dst[x]=float(top[x]+2*mid[x]+bot[x])*0.125f;
+}
+}
+''')
+replace(shadowcpp,'#include "VitaJobs.h"','#include "VitaJobs.h"\n#include "NerfShadowBlur.h"')
+replace(shadowcpp,"""            auto bit=[&](int x){return unsigned((row[x>>3]>>(x&7))&1);};
+            unsigned left=bit(0),mid=left;
+            for(int x=0;x<width;++x){
+                const unsigned right=bit(std::min(x+1,width-1));
+                out[x]=uint8_t(left+2*mid+right);left=mid;mid=right;
+            }""",
+    "            NerfShadowBlur::Horizontal(row,out,width);")
+replace(shadowcpp,"for(int x=0;x<j.w;++x)dst[x]=float(top[x]+2*mid[x]+bot[x])*0.125f;",
+    "NerfShadowBlur::Vertical(top,mid,bot,dst,j.w);")
+# Add test to the existing route test executable, already run by CI.
+replace(test,'#include <cassert>','#include <cassert>\n#include "NerfShadowBlur.h"')
+replace(test,"    return 0;\n}",r'''    uint32_t rnd=1234567;
+    for(int w=1;w<=33;++w)for(int h=1;h<=19;++h){
+        const int pitch=(w+7)/8;
+        std::vector<uint8_t> bits(pitch*h),temp(w*h);
+        std::vector<float> result(w*h);
+        for(auto& b:bits){rnd=rnd*1664525u+1013904223u;b=uint8_t(rnd>>24);}
+        for(int y=0;y<h;++y)NerfShadowBlur::Horizontal(bits.data()+y*pitch,temp.data()+y*w,w);
+        for(int y=0;y<h;++y)NerfShadowBlur::Vertical(temp.data()+std::max(0,y-1)*w,
+            temp.data()+y*w,temp.data()+std::min(h-1,y+1)*w,result.data()+y*w,w);
+        const float weights[9]={.125f,.25f,.125f,.25f,.5f,.25f,.125f,.25f,.125f};
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+            float reference=0;
+            for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx){
+                const int yy=std::clamp(y+dy,0,h-1),xx=std::clamp(x+dx,0,w-1);
+                reference+=float((bits[yy*pitch+xx/8]>>(xx&7))&1)*weights[4+dx+dy*3];
+            }
+            assert(reference==result[y*w+x]);
+        }
+    }
+    return 0;
+}''')
+# Remove an unused config switch; vector formatting follows the original
+# hud_string_cache switch, including benchmark mode 4.
+cfg.write_text(cfg.read_text().replace("vm_vector_string_cache=1\n",""))
+print("B28: disk-persistent exact static light results, bit-identical shadow reference tests.")
