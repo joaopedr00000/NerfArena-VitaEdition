@@ -2788,7 +2788,7 @@ for kind in ("MarkReachableNavEndPoints","FindRandomDest"):
     # Restrict scope to walking: ReachableWalking uses dry-run sweeps and
     # restores Location. No script callbacks run in this endpoint scan.
     replace(pathfile,'NerfNavDetail::Scope navDetail(this,"'+kind+'");',
-        'NerfNavDetail::Scope navDetail(this,"'+kind+'");\n    NerfIncomingIndex::Scope index(Level()->NavigationPointList(),XLevel()->ReachSpecs,CollisionRadius(),CollisionHeight(),bIsPlayer(),Physics()==PHYS_Walking);')
+        'NerfNavDetail::Scope navDetail(this,"'+kind+'");\n    NerfIncomingIndex::Scope nerfIncomingScope(Level()->NavigationPointList(),XLevel()->ReachSpecs,CollisionRadius(),CollisionHeight(),bIsPlayer(),Physics()==PHYS_Walking);')
 replace(reach,'#include "VitaConfig.h"','#include "VitaConfig.h"\n#include "NerfNavDetail.h"\n#include "NerfIncomingIndex.h"')
 replace(reach,"bool UPawn::ActorReachable(UActor* anActor, bool checkNavpoint)\n{","bool UPawn::ActorReachable(UActor* anActor, bool checkNavpoint)\n{\n    if(NerfNavDetail::Active())++NerfNavDetail::counts.reachChecks;")
 replace(reach,"            if(hint) {","""            const bool indexed=NerfIncomingIndex::Lookup(navPoint,Level()->NavigationPointList(),XLevel()->ReachSpecs,
