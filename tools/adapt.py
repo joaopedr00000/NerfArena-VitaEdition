@@ -5385,8 +5385,8 @@ replace(p,"        if(!slot || hit)return;",
 # manifest. Skip entries that do not fit instead of blocking the rest.
 p=vita/"NerfHudWarm.h"
 replace(p,'#include "NerfSessionLog.h"','#include "NerfSessionLog.h"\n#include "NerfLabSwitch.h"')
-replace(p,'    const size_t limit=size_t(std::clamp(VitaConfigInt("hud_asset_prewarm_mb",12),0,24))*1048576u;',
-    '''    const size_t limit=size_t(NerfLabSwitch::Trial(19)?24:std::clamp(VitaConfigInt("hud_asset_prewarm_mb",12),0,24))*1048576u;''')
+replace(p,'    const size_t limit=size_t(std::clamp(VitaConfigInt("hud_asset_prewarm_mb",24),0,32))*1048576u;',
+    '''    const size_t limit=size_t(NerfLabSwitch::Trial(19)?32:std::clamp(VitaConfigInt("hud_asset_prewarm_mb",24),0,32))*1048576u;''')
 replace(p,"        if(done>=count || size_t(v.bytes)>limit-bytes || !NerfCacheBudget::CanAllocate(v.bytes))break;",
     '''        if(done>=count)break;
         if(NerfLabSwitch::Trial(19) && NerfFrameMetrics::Now()-start>=2000000)break;
