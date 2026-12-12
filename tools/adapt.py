@@ -4375,3 +4375,29 @@ replace(test,"    return 0;\n}",r'''    NerfHudRefCache hud;
 assert "benchmark_bots=-1" in cfg.read_text()
 assert "lab_autorun=" not in cfg.read_text()
 print("B29 performance: bounded HUD asset export reference cache, optional verbose navigation diagnostics and FPS overlay off; original game callbacks intact.")
+
+# B30: normal tester build, only the promising LAB05 SMALL_EXACT_VBO
+# setting. Keep GPU acceleration, exact vertex equality, material guards,
+# normal rendering and all B29 crash guards. No nav or CPU mesh experiment.
+replace(rd,'    if(!enabled || nerfVboDisabled || p.count<24 || size_t(p.count)*sizeof(NerfGpuVertex)>256u*1024)return 0;',
+    '''    static const int minVertices=std::clamp(VitaConfigInt("gpu_vbo_min_vertices",12),12,24);
+    if(!enabled || nerfVboDisabled || p.count<minVertices || size_t(p.count)*sizeof(NerfGpuVertex)>256u*1024)return 0;''')
+replace(cfg,"section_timers=1","section_timers=0")
+cfg.write_text(cfg.read_text()+"gpu_vbo_min_vertices=12\n")
+# Use a new config but retain safety markers from the tested B29 paths.
+# Preserve title ID, data directory and save format.
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B29.cfg","render-B30.cfg"))
+replace(main,"nerfvita B29: main started","nerfvita B30: main started")
+replace(main,"B29 profile: ux0:data/nerfvita/render-B30.cfg","B30 profile: ux0:data/nerfvita/render-B30.cfg")
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("B29-HudRefPerformance","B30-SmallExactVBO").replace("nerf-B29","nerf-B30"))
+main.write_text(main.read_text().replace("nerf-B29","nerf-B30"))
+replace(cmake,'"Nerf Arena Blast B29"','"Nerf Arena Blast"')
+replace(cmake,'"00.29"','"00.30"')
+assert '"NERF00001"' in cmake.read_text()
+assert "benchmark_bots=-1" in cfg.read_text()
+assert "gpu_vertex_cache=1" in cfg.read_text()
+assert "gpu_classic_mesh=1" in cfg.read_text()
+assert "lab_autorun=" not in cfg.read_text()
+print("B30: LAB05 small exact VBO trial, normal game, clean display name, no forced bots or clocks.")
