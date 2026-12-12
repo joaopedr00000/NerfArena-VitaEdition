@@ -4273,3 +4273,105 @@ replace(test,"    return 0;\n}",r'''    uint32_t rnd=1234567;
 # hud_string_cache switch, including benchmark mode 4.
 cfg.write_text(cfg.read_text().replace("vm_vector_string_cache=1\n",""))
 print("B28: disk-persistent exact static light results, bit-identical shadow reference tests.")
+
+
+# B29 Performance Update: targeted LAB04 findings, ordinary game only.
+# Numeric export references, not raw UObject pointers. Cache positive
+# matches only for the immutable NerfRes package while drawing HUD.
+# Continue the normal GetUObject(ref) path on a hit, including delay-load/GC.
+(vita/"NerfHudRefCache.h").write_text(r'''#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+struct NerfHudRefCache {
+    struct Slot { int cls=0,obj=0,ref=0; size_t count=0; };
+    std::array<Slot,128> slots{};
+    static unsigned Index(int cls,int obj){
+        return (uint32_t(cls)*2654435761u ^ uint32_t(obj)*2246822519u)&127u;
+    }
+    int Find(int cls,int obj,size_t count)const{
+        const auto& s=slots[Index(cls,obj)];
+        return s.ref>0 && s.cls==cls && s.obj==obj && s.count==count &&
+            size_t(s.ref)<=count?s.ref:0;
+    }
+    void Put(int cls,int obj,size_t count,int ref){
+        if(ref>0 && size_t(ref)<=count)slots[Index(cls,obj)]={cls,obj,ref,count};
+    }
+};
+''')
+packageh=engine/"SurrealEngine/Package/Package.h"
+replace(packageh,'#include <functional>','#include <functional>\n#include "NerfHudRefCache.h"\n#include <memory>')
+replace(packageh,'Array<UObject*> ExportObjects;','Array<UObject*> ExportObjects;\n    std::unique_ptr<NerfHudRefCache> nerfHudRefs;')
+replace(packagecpp,'return GetUObject(FindObjectReference(className, objectName, group, ignoreGroup));',
+r'''    static const bool cacheHud=VitaConfigInt("hud_export_ref_cache",1)!=0;
+    // Only asset lookup during the HUD scope; not map objects, dynamic
+    // classes, grouped lookups, imports, negative results or arbitrary packages.
+    if(cacheHud && NerfHudWarm::active && ignoreGroup && Name=="NerfRes" &&
+        (className=="Texture" || className=="Font" || className=="Sound")){
+        if(!nerfHudRefs){
+            try{nerfHudRefs=std::make_unique<NerfHudRefCache>();}catch(...){}
+        }
+        if(nerfHudRefs){
+            const int c=className.GetCompareIndex(),o=objectName.GetCompareIndex();
+            const size_t count=ExportTable.size();
+            const int hit=nerfHudRefs->Find(c,o,count);
+            if(hit>0 && GetName(ExportTable[hit-1].ObjName)==objectName){
+                static unsigned hits=0;
+                if((++hits&4095u)==1)NerfSessionLog::Write("HUD_REF","hits="+std::to_string(hits));
+                return GetUObject(hit);
+            }
+            const int ref=FindObjectReference(className,objectName,group,ignoreGroup);
+            auto* value=GetUObject(ref);
+            if(value && ExportTable.size()==count)nerfHudRefs->Put(c,o,count,ref);
+            return value;
+        }
+    }
+    return GetUObject(FindObjectReference(className, objectName, group, ignoreGroup));''')
+# Optional fast path for the dominant static HUD assets; preserve actual
+# draw calls, script callbacks and changes to ammo, score and weapon state.
+# Avoid building detailed navigation strings on the normal gameplay path.
+replace(pathfile,'if(query%32==1 || different || (routeMode!=0 && !sharedRoutes.valid)){',
+    '''static const bool verboseRoutes=VitaConfigInt("route_detail",0)!=0;
+    if(different || (verboseRoutes && (query%32==1 || (routeMode!=0 && !sharedRoutes.valid)))){''')
+# Suppress diagnostic per-operation counter work when nav_detail is off;
+# the independent aggregate frame/nav timings remain enabled.
+p=vita/"NerfNavDetail.h"
+replace(p,'inline bool Active(){return NerfFrameMetrics::navDepth!=0;}',
+    'inline bool Enabled(){static const bool on=VitaConfigInt("nav_detail",0)!=0;return on;}\ninline bool Active(){return Enabled() && NerfFrameMetrics::navDepth!=0;}')
+replace(p,'outer(NerfFrameMetrics::navDepth==1)','outer(Enabled() && NerfFrameMetrics::navDepth==1)')
+replace(p,'static const bool on=VitaConfigInt("nav_detail",1)!=0;','const bool on=Enabled();')
+# No speculative failed-route TTL: movable doors, pawns and item state
+# can change. No removal of RenderOverlays: upstream has one engine call;
+# nested script calls need attribution before any deduplication.
+# FPS counter is opt-in; independent frame metrics and logs are retained.
+replace(cfg,"fps_counter=1","fps_counter=0")
+replace(cfg,"nav_detail=1","nav_detail=0")
+cfg.write_text(cfg.read_text()+"hud_export_ref_cache=1\nroute_detail=0\n")
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B28.cfg","render-B29.cfg"))
+replace(main,"nerfvita B28: main started","nerfvita B29: main started")
+replace(main,"B28 profile: ux0:data/nerfvita/render-B29.cfg","B29 profile: ux0:data/nerfvita/render-B29.cfg")
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("B28-LightCache","B29-HudRefPerformance").replace("nerf-B28","nerf-B29"))
+main.write_text(main.read_text().replace("nerf-B28","nerf-B29"))
+replace(cmake,'"Nerf Arena Blast B28"','"Nerf Arena Blast B29"')
+replace(cmake,'"00.28"','"00.29"')
+# Test bounds, full key matching, positive-only admission, collisions
+# and invalidation on export table size change without Vita dependencies.
+replace(test,'#include "NerfShadowBlur.h"','#include "NerfShadowBlur.h"\n#include "NerfHudRefCache.h"')
+replace(test,"    return 0;\n}",r'''    NerfHudRefCache hud;
+    assert(hud.Find(1,2,100)==0);
+    hud.Put(1,2,100,42);
+    assert(hud.Find(1,2,100)==42);
+    assert(hud.Find(2,2,100)==0);
+    assert(hud.Find(1,3,100)==0);
+    assert(hud.Find(1,2,101)==0);
+    hud.Put(1,2,100,0);hud.Put(1,2,100,101);
+    assert(hud.Find(1,2,100)==42);
+    hud.Put(129,2,100,7);
+    assert(hud.Find(1,2,100)==0 && hud.Find(129,2,100)==7);
+    return 0;
+}''')
+assert "benchmark_bots=-1" in cfg.read_text()
+assert "lab_autorun=" not in cfg.read_text()
+print("B29 performance: bounded HUD asset export reference cache, optional verbose navigation diagnostics and FPS overlay off; original game callbacks intact.")
