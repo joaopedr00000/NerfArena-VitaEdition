@@ -4273,3 +4273,24 @@ replace(test,"    return 0;\n}",r'''    uint32_t rnd=1234567;
 # hud_string_cache switch, including benchmark mode 4.
 cfg.write_text(cfg.read_text().replace("vm_vector_string_cache=1\n",""))
 print("B28: disk-persistent exact static light results, bit-identical shadow reference tests.")
+
+# B29: playable build matching LAB04 baseline optimization settings.
+# LAB04 RELOAD_BASE_05 = profile 0, 47.797 FPS over 300.001 s with
+# four bots, 500 MHz CPU, 222 MHz GPU/bus. Do not ship lab pilot,
+# forced travel, sampled VM probes, or the lab runner.
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B28.cfg","render-B29.cfg"))
+replace(main,"nerfvita B28: main started","nerfvita B29: main started")
+replace(main,"B28 profile: ux0:data/nerfvita/render-B29.cfg","B29 profile: ux0:data/nerfvita/render-B29.cfg")
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("B28-LightCache","B29-LAB04Baseline").replace("nerf-B28","nerf-B29"))
+main.write_text(main.read_text().replace("nerf-B28","nerf-B29"))
+replace(cmake,'"Nerf Arena Blast B28"','"Nerf Arena Blast B29"')
+replace(cmake,'"00.28"','"00.29"')
+# Existing B28 benchmark bot hook only applies to PM-Amateur.
+# Keep normal menus, player input, progression and other maps intact.
+replace(cfg,"benchmark_bots=-1","benchmark_bots=4")
+assert "lab_autorun=" not in cfg.read_text()
+assert "lab_pilot=" not in cfg.read_text()
+assert '"NERF00001"' in cmake.read_text()
+print("B29: normal gameplay, LAB04 baseline optimizations, PM-Amateur four-bot comparison, no automatic clock changes.")
