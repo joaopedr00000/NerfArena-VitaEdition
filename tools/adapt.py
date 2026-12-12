@@ -5295,3 +5295,166 @@ replace(test,"    return 0;\n}",r'''    assert(NerfLab05Plan::Count==5 && NerfLa
     return 0;
 }''')
 print("LAB05: B29 control, restored exact nav caches, CPU mesh-worker path, smaller exact VBO experiment, repeat control; capped retries and active-process duration.")
+
+
+# LAB06: B30 baseline and bounded B31 experiments, plus population sweep.
+# Keep all original script callbacks, bot choices, dynamic light updates,
+# GPU shaders and normal game state. This is a local stress proxy, not netplay.
+replace(cmake,'"01.04"','"01.05"')
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-LAB05.cfg","render-LAB06.cfg")
+        .replace("workload-LAB05.pending","workload-LAB06.pending")
+        .replace("gpu-LAB05-trial.pending","gpu-LAB06-trial.pending")
+        .replace("vbo-LAB05-trial.pending","vbo-LAB06-trial.pending"))
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("LAB05-B30","LAB06-B31").replace("nerf-lab05","nerf-lab06"))
+main.write_text(main.read_text().replace("Performance LAB05: main started","Performance LAB06: main started")
+    .replace("nerf-lab05.log","nerf-lab06.log").replace("LAB05 profile:","LAB06 profile:"))
+replace(cfg,"lab_seconds=300","lab_seconds=120")
+p=vita/"NerfLab05Plan.h"
+p.write_text(r'''#pragma once
+namespace NerfLab05Plan {
+inline constexpr int Count=17;
+inline constexpr const char* Names[Count]={
+    "B30_CONTROL_A","NAV_EXACT_REUSE","LIGHT_CACHE_BUDGET","ASSET_PREWARM",
+    "OVERLAY_VBO_LOOKUP","SCRIPT_FRONT_CACHE","PURE_WORKLOAD","MEM_TRAVEL",
+    "B30_CONTROL_B","B31_COMBINED_TRIAL",
+    "LOAD_00_BOTS","LOAD_02_BOTS","LOAD_04_BOTS","LOAD_06_BOTS",
+    "LOAD_08_BOTS","LOAD_12_BOTS","LOAD_16_BOTS"
+};
+inline constexpr int Profiles[Count]={16,17,18,19,20,21,22,23,16,24,16,16,16,16,16,16,16};
+inline constexpr int Bots[Count]={4,4,4,4,4,4,4,4,4,4,0,2,4,6,8,12,16};
+inline constexpr unsigned MaxRetries=1;
+inline constexpr unsigned MaxSeconds=3000;
+}
+''')
+p=vita/"NerfLabSwitch.h"
+replace(p,"inline int Value(Key k,int baseline){",
+    '''inline bool Trial(int id){const int p=profile.load(std::memory_order_relaxed);return p==id || p==24;}
+inline int Value(Key k,int baseline){''')
+replace(p,"    return baseline;",r'''    if(p==22 || p==24){
+        if(k==LightJobMin)return 512;
+        if(k==LightAccumulateMin)return 2048;
+        if(k==RouteWorkerMin)return 1024;
+    }
+    return baseline;''')
+# B30's small exact VBO admission is now common to every phase.
+replace(rd,"p.count<(NerfLabSwitch::profile.load(std::memory_order_relaxed)==16?12:24)","p.count<12")
+# Preserve exact payload equality and every actual draw. Try most recent
+# successful VBO first, then check every other slot in original order.
+replace(rd,"static unsigned nerfVboNext=0,nerfVboGoodDraws=0;",
+    "static unsigned nerfVboNext=0,nerfVboGoodDraws=0,nerfVboLastHit=0;")
+replace(rd,"    for(auto& e:nerfVbo){\n        if(e.data.size()!=size_t(p.count)",
+    '''    for(unsigned i=0;i<8;++i){
+        const unsigned slot=NerfLabSwitch::Trial(20)?(i==0?nerfVboLastHit:(i<=nerfVboLastHit?i-1:i)):i;
+        auto& e=nerfVbo[slot];
+        if(e.data.size()!=size_t(p.count)''')
+replace(rd,"        if(e.vbo)NerfLab05Metrics::vboHits.fetch_add(1,std::memory_order_relaxed);",
+    "        if(e.vbo){nerfVboLastHit=slot;NerfLab05Metrics::vboHits.fetch_add(1,std::memory_order_relaxed);}")
+# Navigation: retain original exact graph/seed checks; widen numeric
+# cache, and avoid optional copy/store work once 8 ms has been spent.
+# Never defer or return a stale path, never cache dynamic collision.
+p=vita/"NerfRouteSolver.h"
+replace(p,"#pragma once","#pragma once\n#include \"NerfLabSwitch.h\"")
+replace(p,"CacheEntry entries[4];","CacheEntry entries[8];")
+replace(p,"for(const auto& e:entries)if(e.valid && e.offsets==offsets",
+    "for(unsigned i=0;i<(NerfLabSwitch::Trial(17)?8u:4u);++i)if(const auto& e=entries[i];e.valid && e.offsets==offsets")
+replace(p,"auto& e=entries[next++&3u];","auto& e=entries[next++&(NerfLabSwitch::Trial(17)?7u:3u)];")
+replace(pathfile,"uint64_t solveBegin=0,solveUs=0;","uint64_t solveBegin=0,solveUs=0,requestBegin=NerfFrameMetrics::Now();")
+replace(pathfile,"if(valid && !cacheHit && !stored && CacheEnabled()){",
+    '''if(valid && !cacheHit && !stored && CacheEnabled()){
+            if(NerfLabSwitch::Trial(17) &&
+               NerfFrameMetrics::nav+NerfFrameMetrics::Now()-requestBegin>=8000){stored=true;return;}''')
+# Light: only limit optional cache admission/copy work, not actual
+# lighting. Measure inclusive pure-effect time by frame; never postpone
+# dynamic light updates or return a stale lightmap.
+p=vita/"NerfLightCache.h"
+replace(p,'#include "NerfSessionLog.h"','#include "NerfSessionLog.h"\n#include "NerfFrameMetrics.h"')
+replace(p,"inline bool dirty=false;","inline bool dirty=false;\ninline uint64_t budgetFrame=0,budgetUs=0;\ninline unsigned budgetSkips=0;")
+replace(p,"    bool hit=false,stable=false;","    bool hit=false,stable=false;\n    uint64_t start=0;")
+replace(p,"        stable=keep;","""        stable=keep;
+        if(NerfLabSwitch::Trial(18)){
+            if(budgetFrame!=NerfFrameMetrics::frame){budgetFrame=NerfFrameMetrics::frame;budgetUs=0;}
+            start=NerfFrameMetrics::Now();
+        }""")
+replace(p,"        if(!slot || hit)return;",
+    '''        if(start)budgetUs+=NerfFrameMetrics::Now()-start;
+        if(!slot || hit)return;
+        if(NerfLabSwitch::Trial(18) && budgetUs>=3000){++budgetSkips;return;}''')
+# Prewarm: bounded load-screen-only expansion of the existing learned
+# manifest. Skip entries that do not fit instead of blocking the rest.
+p=vita/"NerfHudWarm.h"
+replace(p,'#include "NerfSessionLog.h"','#include "NerfSessionLog.h"\n#include "NerfLabSwitch.h"')
+replace(p,'    const size_t limit=size_t(std::clamp(VitaConfigInt("hud_asset_prewarm_mb",12),0,24))*1048576u;',
+    '''    const size_t limit=size_t(NerfLabSwitch::Trial(19)?24:std::clamp(VitaConfigInt("hud_asset_prewarm_mb",12),0,24))*1048576u;''')
+replace(p,"        if(done>=count || size_t(v.bytes)>limit-bytes || !NerfCacheBudget::CanAllocate(v.bytes))break;",
+    '''        if(done>=count)break;
+        if(NerfLabSwitch::Trial(19) && NerfFrameMetrics::Now()-start>=2000000)break;
+        if(size_t(v.bytes)>limit-bytes || !NerfCacheBudget::CanAllocate(v.bytes)){
+            if(NerfLabSwitch::Trial(19))continue;
+            break;
+        }''')
+# Script: enlarge existing exact VM function front cache, preserve
+# original map fallback and all invalidation sites; no bytecode/AI cuts.
+replace(fc,'#include "VitaConfig.h"','#include "VitaConfig.h"\n#include "NerfLabSwitch.h"')
+replace(fc,"nerfFastFunctions[256]","nerfFastFunctions[1024]")
+replace(fc,"VitaFuncKeyHash{}(key)&255","VitaFuncKeyHash{}(key)&(NerfLabSwitch::Trial(21)?1023u:255u)")
+# Memory: release owned whole-file cache at existing map boundary,
+# no package/object deletion. Sample before and after actual release.
+replace(filecpp,'#include "NerfCacheBudget.h"','#include "NerfCacheBudget.h"\n#include "NerfLabSwitch.h"')
+replace(filecpp,"    const size_t limit=std::min(NerfCacheBudget::RetainLimit(),",
+    "    const size_t beforeFlush=FileImpl::slurpedNow;\n    const size_t limit=NerfLabSwitch::Trial(23)?0:std::min(NerfCacheBudget::RetainLimit(),")
+replace(filecpp,'    NerfAssetPrefetch::Trim();',
+    '''    NerfAssetPrefetch::Trim();
+    if(NerfLabSwitch::Trial(23))NerfSessionLog::Write("LAB06_MEM","file_cache_before="+std::to_string(beforeFlush)+
+        " file_cache_after="+std::to_string(FileImpl::slurpedNow),true);''')
+# Dynamic bot target is set before each normal map load. Do not force
+# unsupported bot creation through native actor spawns or alter game AI.
+p=vita/"NerfLabRunner.h"
+src=p.read_text().replace("lab05-results","lab06-results").replace("lab05-plan.txt","lab06-plan.txt").replace("LAB05-PLAN-1","LAB06-PLAN-1").replace("LAB05_DETAIL","LAB06_DETAIL")
+p.write_text(src)
+replace(p,'inline int Seconds(){static const int n=std::clamp(VitaConfigInt("lab_seconds",300),60,300);return n;}',
+    'inline int Seconds(){static const int n=std::clamp(VitaConfigInt("lab_seconds",120),60,180);return n;}')
+replace(p,"inline unsigned retries=0;","inline unsigned retries=0;\ninline unsigned botSamples=0,botMin=999,botMax=0;\ninline int RequestedBots(){return NerfLab05Plan::Bots[active];}\ninline void ObserveBots(unsigned n){if(measuring){++botSamples;botMin=std::min(botMin,n);botMax=std::max(botMax,n);}}") if False else None
+# active and measuring are declared later than the counter block.
+replace(p,"inline unsigned retries=0;","inline unsigned retries=0;\ninline unsigned botSamples=0,botMin=999,botMax=0;")
+replace(p,"inline bool started=false,done=false,measuring=false;",
+    """inline bool started=false,done=false,measuring=false;
+inline int RequestedBots(){return NerfLab05Plan::Bots[active];}
+inline void ObserveBots(unsigned n){if(measuring){++botSamples;botMin=std::min(botMin,n);botMax=std::max(botMax,n);}}""")
+replace(p,"    stats=Stats{};measuring=false;last=0;checkpoint=0;",
+    "    stats=Stats{};measuring=false;last=0;checkpoint=0;botSamples=0;botMin=999;botMax=0;")
+replace(p,'        " warmup_s="+std::to_string(Warm())',
+    '        " requested_bots="+std::to_string(RequestedBots())+" warmup_s="+std::to_string(Warm())')
+replace(p,"    const bool motionValid=motion.frames>0 && motion.movingPct>=30.0 && motion.distance>=500.0;",
+    """    const bool motionValid=motion.frames>0 && motion.movingPct>=30.0 && motion.distance>=500.0;
+    const bool populationValid=botSamples>0 && botMin==unsigned(RequestedBots()) && botMax==unsigned(RequestedBots());""")
+replace(p,'            " nav_active_frames="+std::to_string(stats.navFrames)+',
+    '''            " requested_bots="+std::to_string(RequestedBots())+
+            " bot_samples="+std::to_string(botSamples)+" bot_min="+std::to_string(botSamples?botMin:0)+
+            " bot_max="+std::to_string(botMax)+" population_valid="+std::to_string(populationValid)+
+            " motion_valid="+std::to_string(motionValid)+" eligible="+std::to_string(motionValid && populationValid)+
+            " nav_active_frames="+std::to_string(stats.navFrames)+''')
+# Mark invalid phases in the CSV as well, keeping column structure
+# compatible with LAB05 analyzers. Actual counts remain in DETAIL.
+
+# Sample population on the main thread in the existing benchmark loop.
+src=loop.read_text()
+old='static const int requested=VitaConfigInt("benchmark_bots",-1);'
+assert src.count(old)==2
+src=src.replace(old,"const int requested=NerfLab::RequestedBots();")
+src=src.replace("requested==0 || requested==2 || requested==4 || requested==8","requested>=0 && requested<=16")
+old='                NerfSessionLog::Write("BENCH","frame="+std::to_string(NerfFrameMetrics::frame)+'
+assert src.count(old)==1
+src=src.replace(old,'                NerfLab::ObserveBots(warBots);\n'+old)
+loop.write_text(src)
+# Fix host assertions for the new plan; legacy selector tests remain.
+replace(test,"assert(NerfLab05Plan::Count==5 && NerfLab05Plan::MaxRetries==1);",
+    "assert(NerfLab05Plan::Count==17 && NerfLab05Plan::MaxRetries==1);")
+replace(test,"assert(NerfLab05Plan::Profiles[0]==0 && NerfLab05Plan::Profiles[4]==0);",
+    """assert(NerfLab05Plan::Profiles[0]==16 && NerfLab05Plan::Profiles[8]==16);
+    assert(NerfLab05Plan::Bots[10]==0 && NerfLab05Plan::Bots[16]==16);
+    for(int i=11;i<17;++i)assert(NerfLab05Plan::Bots[i]>NerfLab05Plan::Bots[i-1]);
+    NerfLabSwitch::profile.store(24);assert(NerfLabSwitch::Trial(17)&&NerfLabSwitch::Trial(23));
+    NerfLabSwitch::profile.store(16);assert(!NerfLabSwitch::Trial(17));""")
+print("LAB06: 17 bounded phases, B30 controls, seven isolated experiments, combined trial, 0-16 requested bot population sweep with observed population validity.")
