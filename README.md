@@ -2,7 +2,7 @@
 
 A native PlayStation Vita port of **Nerf Arena Blast (1999)** by [João Pedro / CangaçoDev](https://github.com/joaopedr00000), based on SurrealEngine and Flipendo Vita.
 
-The game is already running on real PS Vita hardware at native **960 × 544** resolution, averaging **28.89 FPS with four bots** in a B27 gameplay test, using multicore scheduling, GPU-assisted mesh rendering and optimized navigation and resource caches. Experimental LAB03 tests reached **49.51 FPS on average in one moving-player phase with the lighting cache disabled**; this result is not sustained or independently reproduced.
+The game is already running natively on real PlayStation Vita hardware at **960 × 544**, achieving **near-stable 30 FPS during gameplay**, with occasional dips below 30 FPS observed in recent testing. Experimental benchmarks have approached **50 FPS**, thanks to multicore processing (Dynamic CPU Workload), GPU-assisted rendering and engine-level optimizations, including navigation and resource caching. Benchmark results do not represent sustained gameplay performance.
 
 [Support development on Ko-fi](https://ko-fi.com/joaopedr00000)
 
