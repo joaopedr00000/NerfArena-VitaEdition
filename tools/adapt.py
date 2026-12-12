@@ -4935,3 +4935,111 @@ replace(p,"        static double lastDistance=0;\n        if(p.moved<lastDistanc
 replace(p,"p.moved>=lastDistance+24.0","p.moved>=p.lastDistance+24.0")
 replace(p,"        lastDistance=p.moved;","        p.lastDistance=p.moved;")
 print("LAB03: native player-input autopilot, reachable waypoint selection, obstacle recovery, jump/fire/respawn, per-phase motion measurements.")
+
+
+# LAB03: motion validity is part of each durable CSV record.
+# Preserve the same phase schedule; a low-motion profile is flagged
+# rather than silently discarded or retried forever.
+p=vita/"NerfLabRunner.h"
+replace(p,"inline void (*MotionReport)(bool)=nullptr;",
+    """inline void (*MotionReport)(bool)=nullptr;
+struct MotionSnapshot{
+    double distance=0,movingPct=0;
+    uint64_t frames=0,us=0;
+    unsigned recoveries=0,fire=0;
+};
+inline MotionSnapshot (*MotionData)()=nullptr;""")
+replace(p,"    const double fps=double(stats.n)*1000000.0/double(stats.us);",
+    """    const MotionSnapshot motion=MotionData?MotionData():MotionSnapshot{};
+    const bool motionValid=motion.frames>0 && motion.movingPct>=30.0 && motion.distance>=500.0;
+    const double fps=double(stats.n)*1000000.0/double(stats.us);""")
+replace(p,'const int wrote=std::fprintf(f,"%d,%d,%s,%llu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%llu\\n",',
+    'const int wrote=std::fprintf(f,"%d,%d,%s,%llu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%llu,%.3f,%.3f,%llu,%.3f,%u,%u,%d\\n",')
+replace(p,"double(stats.hud)/stats.n/1000.,double(stats.gl)/stats.n/1000.,(unsigned long long)stats.heapPeak);\n        const int closed=",
+    """double(stats.hud)/stats.n/1000.,double(stats.gl)/stats.n/1000.,(unsigned long long)stats.heapPeak,
+            motion.distance,motion.movingPct,(unsigned long long)motion.frames,
+            double(motion.us)/stats.n/1000.,motion.recoveries,motion.fire,int(motionValid));
+        const int closed=""")
+replace(p,"gl_wait_ms,heap_peak_bytes\\n\";",
+    "gl_wait_ms,heap_peak_bytes,motion_distance_units,moving_pct,motion_frames,pilot_ms,recoveries,fire_commands,motion_valid\\n\";")
+replace(p,"std::count(row.begin(),row.end(),',')!=19",
+    "std::count(row.begin(),row.end(),',')!=26")
+replace(p,"LAB03-PLAN-1","LAB03-PLAN-2")
+replace(loop,"NerfLab::MotionReport=NerfLabPilot::Report;",
+    "NerfLab::MotionReport=NerfLabPilot::Report;\n        NerfLab::MotionData=NerfLabPilot::Snapshot;")
+p=vita/"NerfLabPilot.h"
+replace(p,"    uint64_t recoveryUntil=0,lastRespawn=0,stuckSince=0;",
+    "    uint64_t recoveryUntil=0,lastRespawn=0,stuckSince=0,phaseStamp=0,lastGoalPlan=0;")
+replace(p,"    if(p.phase!=NerfLab::phase)p.Reset(NerfLab::phase);",
+    """    if(p.phase!=NerfLab::phase || p.phaseStamp!=NerfLab::phaseBegin){
+        p.Reset(NerfLab::phase);p.phaseStamp=NerfLab::phaseBegin;
+        NerfSessionLog::Write("LAB_MOTION","pilot active phase="+std::to_string(p.phase+1),true);
+    }""")
+replace(p,"inline void Report(bool final){",r'''inline NerfLab::MotionSnapshot Snapshot(){
+    const auto& p=pilot;
+    NerfLab::MotionSnapshot out;
+    out.distance=p.measureMoved;out.frames=p.measureFrames;out.us=p.pilotUs;
+    out.movingPct=p.measureFrames?100.0*p.measureMoving/p.measureFrames:0;
+    out.recoveries=p.recovery;out.fire=p.fire;return out;
+}
+inline void Report(bool final){''')
+replace(p,"    if(player->Health()<=0){",
+    "    if(NerfLab::measuring)++p.measureFrames;\n    if(player->Health()<=0){")
+replace(p,"                p.measureMoved+=d;++p.measureFrames;",
+    "                p.measureMoved+=d;")
+replace(p,"p.stuckSince=now;p.lastSample=now;p.valid=true;p.lastYaw=yaw;",
+    "p.stuckSince=now;p.lastSample=now;p.valid=true;p.lastYaw=yaw;p.lastDistance=p.moved;")
+replace(p,"p.turnSign=(p.Random()&1u)?1.f:-1.f;",
+    "p.turnSign=(p.Random()&0x80000000u)?1.f:-1.f;")
+replace(p,"        if(!p.goalValid || now-p.lastPlan>=uint64_t(routeMs)*3000)PickGoal(player,info);",
+    """        if(!p.goalValid || now-p.lastGoalPlan>=uint64_t(routeMs)*3000){
+            PickGoal(player,info);p.lastGoalPlan=now;
+        }""")
+replace(p,"float(now-p.lastRespawn)*.000001f*.8f",
+    "float(now-p.phaseStamp)*.000001f*.8f")
+# Distinguish profiling overhead from game cost. Capture the fallback
+# steering direction every 150 ms rather than raycasting on every frame.
+replace(p,"    float lastYaw=0;",
+    "    float lastYaw=0,freeHeading=0;\n    uint64_t lastRay=0;\n    bool freeAhead=true;")
+replace(p,"""        if(!clear(yaw)){
+            const bool l=clear(yaw+.85f),r=clear(yaw-.85f);
+            desired=yaw+(l&&!r?.85f:r&&!l?-.85f:p.turnSign*1.2f);
+            o.forward=speed*.35f;
+        }else{
+            desired=yaw+p.turnSign*.18f;o.forward=speed;
+        }""",
+    """        if(!p.lastRay || now-p.lastRay>=150000){
+            p.freeAhead=clear(yaw);
+            if(!p.freeAhead){
+                const bool l=clear(yaw+.85f),r=clear(yaw-.85f);
+                p.freeHeading=yaw+(l&&!r?.85f:r&&!l?-.85f:p.turnSign*1.2f);
+            }else p.freeHeading=yaw+p.turnSign*.18f;
+            p.lastRay=now;
+        }
+        desired=p.freeHeading;o.forward=speed*(p.freeAhead?1.f:.35f);""")
+# Host-test the math actually used in the pilot.
+(vita/"NerfPilotMath.h").write_text(r'''#pragma once
+#include <cmath>
+#include <algorithm>
+namespace NerfPilotMath {
+inline float Wrap(float a){return std::remainder(a,6.28318530718f);}
+inline float Turn(float error,bool alternate){
+    return alternate?std::clamp(error*1600.f,-1800.f,1800.f):
+        std::clamp(error*1000.f,-1100.f,1100.f);
+}
+}
+''')
+replace(p,'#include "NerfLabRunner.h"','#include "NerfLabRunner.h"\n#include "NerfPilotMath.h"')
+replace(p,"inline float Wrap(float a){return std::remainder(a,6.28318530718f);}",
+    "inline float Wrap(float a){return NerfPilotMath::Wrap(a);}")
+replace(p,"o.mouseX=std::clamp(err*1000.f,-1100.f,1100.f);","o.mouseX=NerfPilotMath::Turn(err,false);")
+replace(p,"if(p.yawStill>90)o.mouseX=std::clamp(err*1600.f,-1800.f,1800.f);",
+    "if(p.yawStill>90)o.mouseX=NerfPilotMath::Turn(err,true);")
+replace(test,'#include "NerfLabSwitch.h"','#include "NerfLabSwitch.h"\n#include "NerfPilotMath.h"')
+replace(test,"    return 0;\n}",'''    assert(std::abs(NerfPilotMath::Wrap(6.28318530718f+.5f)-.5f)<.00001f);
+    assert(NerfPilotMath::Turn(3.f,false)==1100.f);
+    assert(NerfPilotMath::Turn(-3.f,true)==-1800.f);
+    assert(NerfPilotMath::Turn(0.f,false)==0.f);
+    return 0;
+}''')
+print("LAB03: motion quality in CSV, separate pilot time, replan and recovery safeguards, deterministic steering math test.")
