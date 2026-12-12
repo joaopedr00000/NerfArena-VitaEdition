@@ -4347,15 +4347,6 @@ replace(p,'static const bool on=VitaConfigInt("nav_detail",1)!=0;','const bool o
 replace(cfg,"fps_counter=1","fps_counter=0")
 replace(cfg,"nav_detail=1","nav_detail=0")
 cfg.write_text(cfg.read_text()+"hud_export_ref_cache=1\nroute_detail=0\n")
-for p in (main,cfg_header,rd):
-    p.write_text(p.read_text().replace("render-B28.cfg","render-B29.cfg"))
-replace(main,"nerfvita B28: main started","nerfvita B29: main started")
-replace(main,"B28 profile: ux0:data/nerfvita/render-B29.cfg","B29 profile: ux0:data/nerfvita/render-B29.cfg")
-p=vita/"NerfSessionLog.h"
-p.write_text(p.read_text().replace("B28-LightCache","B29-HudRefPerformance").replace("nerf-B28","nerf-B29"))
-main.write_text(main.read_text().replace("nerf-B28","nerf-B29"))
-replace(cmake,'"Nerf Arena Blast B28"','"Nerf Arena Blast B29"')
-replace(cmake,'"00.28"','"00.29"')
 # Test bounds, full key matching, positive-only admission, collisions
 # and invalidation on export table size change without Vita dependencies.
 replace(test,'#include "NerfShadowBlur.h"','#include "NerfShadowBlur.h"\n#include "NerfHudRefCache.h"')
@@ -4375,3 +4366,932 @@ replace(test,"    return 0;\n}",r'''    NerfHudRefCache hud;
 assert "benchmark_bots=-1" in cfg.read_text()
 assert "lab_autorun=" not in cfg.read_text()
 print("B29 performance: bounded HUD asset export reference cache, optional verbose navigation diagnostics and FPS overlay off; original game callbacks intact.")
+
+
+# LAB01 is a separate installable application, never an update of NERF00001.
+# Keep all writes, settings, trial markers, saves and logs in an independent
+# root. The owner copies the original game data to that root once.
+replace(cmake,'"NERF00001"','"NERFLAB01"')
+replace(cmake,'"Nerf Arena Blast B28"','"Nerf Arena - Performance Lab"')
+replace(cmake,'"00.28"','"01.00"')
+for p in [cmake,main,cfg_header,rd,vita/"NerfSessionLog.h"]:
+    p.write_text(p.read_text().replace("ux0:data/nerfvita","ux0:data/nerflab")
+        .replace("render-B28.cfg","render-LAB01.cfg")
+        .replace("nerf-B28","nerf-lab"))
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("B28-LightCache","LAB01-B28"))
+main.write_text(main.read_text().replace("nerfvita B28: main started","Nerf Performance LAB01: main started")
+    .replace("B28 profile:","LAB01 profile:"))
+cfg.write_text(cfg.read_text()+"lab_seconds=240\nlab_warmup_seconds=20\nlab_rounds=2\nlab_autorun=1\n")
+# Cheap live profile override. The original config value is cached once,
+# just as in the game; only the profile number is atomic. GPU-side code
+# may read it without racing the engine thread. All transitions occur
+# between complete map loads.
+(vita/"NerfLabSwitch.h").write_text(r'''#pragma once
+#include <atomic>
+namespace NerfLabSwitch {
+enum Key {
+    Routes,RouteCache,RouteWorker,RouteWorkerMin,WorldCache,RayCache,BevelCache,
+    IncomingIndex,LightCache,ShadowBlur,LightJobs,LightJobMin,LightAccumulate,
+    LightAccumulateMin,Vbo,GpuMesh,MeshMin,MeshJobUs,MeshChunk,HudString,TextSize,
+    Collision,CollisionMin
+};
+inline constexpr int Count=14;
+inline constexpr const char* Names[Count]={
+    "B28_BASELINE","LEGACY_INVENTORY","NO_ROUTE_CACHE","NO_NAV_GEOMETRY_CACHE",
+    "NO_LIGHT_CACHE","ORIGINAL_SHADOW_BLUR","SERIAL_LIGHTING","FINE_LIGHT_JOBS",
+    "NO_GPU_VBO","CPU_CLASSIC_MESH","FINE_MESH_JOBS","NO_HUD_TEXT_CACHE",
+    "SERIAL_COLLISION","COMBINED_TUNED"
+};
+inline std::atomic<int> profile{0};
+inline int Value(Key k,int baseline){
+    const int p=profile.load(std::memory_order_relaxed);
+    switch(p){
+    case 1: if(k==Routes)return 0;break;
+    case 2: if(k==RouteCache)return 0;break;
+    case 3: if(k==WorldCache||k==RayCache||k==BevelCache||k==IncomingIndex)return 0;break;
+    case 4: if(k==LightCache)return 0;break;
+    case 5: if(k==ShadowBlur)return 0;break;
+    case 6: if(k==LightJobs||k==LightAccumulate)return 0;break;
+    case 7: if(k==LightJobMin)return 256;if(k==LightAccumulateMin)return 1024;break;
+    case 8: if(k==Vbo)return 0;break;
+    case 9: if(k==GpuMesh)return 0;break;
+    case 10: if(k==MeshMin)return 32;if(k==MeshJobUs)return 30;if(k==MeshChunk)return 32;break;
+    case 11: if(k==HudString||k==TextSize)return 0;break;
+    case 12: if(k==Collision)return 0;break;
+    case 13:
+        if(k==LightJobMin)return 256;
+        if(k==LightAccumulateMin)return 1024;
+        if(k==MeshMin||k==MeshChunk)return 32;
+        if(k==MeshJobUs)return 30;
+        if(k==RouteWorkerMin)return 256;
+        if(k==CollisionMin)return 512;
+        break;
+    }
+    return baseline;
+}
+}
+''')
+# Convert only the listed cached locals into live lab selectors.
+# The normal main branch retains the original static settings.
+switches={
+    "inventory_route_mode":"Routes","inventory_route_cache":"RouteCache",
+    "inventory_route_worker":"RouteWorker","inventory_worker_min_edges":"RouteWorkerMin",
+    "nav_world_cache":"WorldCache","nav_ray_cache":"RayCache","hull_bevel_cache":"BevelCache",
+    "nav_incoming_index":"IncomingIndex","light_exact_cache":"LightCache","shadow_fast_blur":"ShadowBlur",
+    "light_jobs":"LightJobs","light_job_min_texels":"LightJobMin",
+    "light_accumulate_jobs":"LightAccumulate","light_accumulate_min_texels":"LightAccumulateMin",
+    "gpu_vertex_cache":"Vbo","gpu_classic_mesh":"GpuMesh",
+    "classic_mesh_parallel_min":"MeshMin","mesh_job_min_us":"MeshJobUs","classic_mesh_chunk":"MeshChunk",
+    "hud_string_cache":"HudString","text_size_cache":"TextSize","collision_parallel":"Collision",
+    "collision_min_nodes":"CollisionMin"
+}
+sources=[pathfile,trace,aabb,effect,lm,shadowcpp,rd,meshfile,framevm,
+         vita/"NerfIncomingIndex.h",vita/"NerfLightCache.h"]
+# Text measurement may live in RenderCanvas, not UFont.
+sources.append(engine/"SurrealEngine/Render/RenderCanvas.cpp")
+found={}
+for p in sources:
+    s=p.read_text()
+    def convert(m):
+        typ,name,expr=m.groups()
+        key=re.search(r'VitaConfigInt\("([^"]+)"',expr)
+        if not key or key[1] not in switches:return m.group(0)
+        k=key[1];found[k]=found.get(k,0)+1
+        return ("static const "+typ+" labBase_"+name+"="+expr+"; const "+typ+" "+name+
+                "=static_cast<"+typ+">(NerfLabSwitch::Value(NerfLabSwitch::"+switches[k]+
+                ",static_cast<int>(labBase_"+name+")));")
+    updated=re.sub(r"static const (bool|int|unsigned|size_t)\s+(\w+)\s*=\s*([^;\n]*VitaConfigInt\([^;\n]+);",convert,s)
+    if updated!=s:
+        p.write_text('#include "NerfLabSwitch.h"\n'+updated)
+for key in switches:
+    if key not in found:print("LAB optional selector not present:",key)
+for key in ("inventory_route_mode","light_exact_cache","gpu_vertex_cache","gpu_classic_mesh","light_jobs","collision_parallel"):
+    assert key in found,("required LAB selector missing",key)
+print("LAB live selectors:",found)
+# Automatic, counterbalanced profile sequence. Frame statistics are
+# real monotonic elapsed times; map reload and warm-up are excluded.
+# Quantiles use 0.5 ms bins and explicitly cap at 1024 ms. Max is exact.
+(vita/"NerfLabRunner.h").write_text(r'''#pragma once
+#include "NerfLabSwitch.h"
+#include "NerfFrameMetrics.h"
+#include "NerfSessionLog.h"
+#include "NerfCacheBudget.h"
+#include <array>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstdint>
+namespace NerfLab {
+struct Stats {
+    uint64_t n=0,us=0,peak=0,over33=0,over50=0,over100=0;
+    uint64_t tick=0,draw=0,nav=0,hud=0,gl=0,io=0,heapPeak=0;
+    std::array<uint64_t,2049> bins{};
+    void Add(uint64_t t){
+        ++n;us+=t;peak=std::max(peak,t);
+        over33+=t>33333;over50+=t>50000;over100+=t>100000;
+        ++bins[std::min<uint64_t>(2048,t/500)];
+        tick+=NerfFrameMetrics::tick;draw+=NerfFrameMetrics::draw;
+        nav+=NerfFrameMetrics::nav;hud+=NerfFrameMetrics::postRender;
+        gl+=NerfFrameMetrics::glWait;
+        if(n%120==1)heapPeak=std::max(heapPeak,uint64_t(mallinfo().uordblks));
+    }
+    double P(unsigned percent)const{
+        if(!n)return 0;
+        const uint64_t target=(n*percent+99)/100;
+        uint64_t seen=0;
+        for(size_t i=0;i<bins.size();++i){
+            seen+=bins[i];if(seen>=target)return double(i)*0.5;
+        }
+        return 1024.0;
+    }
+};
+inline Stats stats;
+inline int phase=0,active=0;
+inline bool started=false,done=false,measuring=false;
+inline uint64_t phaseBegin=0,last=0,checkpoint=0;
+inline constexpr const char* Csv=VITA_DATA_ROOT "/lab-results.csv";
+inline int Seconds(){static const int n=std::clamp(VitaConfigInt("lab_seconds",240),30,1800);return n;}
+inline int Warm(){static const int n=std::clamp(VitaConfigInt("lab_warmup_seconds",20),5,120);return n;}
+inline int Rounds(){static const int n=std::clamp(VitaConfigInt("lab_rounds",2),1,4);return n;}
+inline void Report(bool final){
+    if(!stats.n || !stats.us)return;
+    const double fps=double(stats.n)*1000000.0/double(stats.us);
+    const double mean=double(stats.us)/stats.n/1000.0;
+    const double pct33=100.0*stats.over33/stats.n;
+    char line[768];
+    std::snprintf(line,sizeof(line),
+        "phase=%d profile=%s final=%d frames=%llu seconds=%.3f fps=%.3f mean_ms=%.3f p50_ms=%.2f p95_ms=%.2f p99_ms=%.2f max_ms=%.3f over33_pct=%.3f over50=%llu over100=%llu tick_ms=%.3f draw_ms=%.3f nav_ms=%.3f hud_ms=%.3f gl_wait_ms=%.3f heap_peak=%llu",
+        phase+1,NerfLabSwitch::Names[active],int(final),(unsigned long long)stats.n,
+        double(stats.us)/1000000.,fps,mean,stats.P(50),stats.P(95),stats.P(99),double(stats.peak)/1000.,pct33,
+        (unsigned long long)stats.over50,(unsigned long long)stats.over100,
+        double(stats.tick)/stats.n/1000.,double(stats.draw)/stats.n/1000.,double(stats.nav)/stats.n/1000.,
+        double(stats.hud)/stats.n/1000.,double(stats.gl)/stats.n/1000.,(unsigned long long)stats.heapPeak);
+    NerfSessionLog::Write("LAB_RESULT",line,true);
+    if(final)if(FILE* f=std::fopen(Csv,"a")){
+        std::fprintf(f,"%d,%d,%s,%llu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%llu\n",
+            phase+1,phase/NerfLabSwitch::Count+1,NerfLabSwitch::Names[active],
+            (unsigned long long)stats.n,double(stats.us)/1000000.,fps,mean,stats.P(50),stats.P(95),stats.P(99),
+            double(stats.peak)/1000.,pct33,(unsigned long long)stats.over50,(unsigned long long)stats.over100,
+            double(stats.tick)/stats.n/1000.,double(stats.draw)/stats.n/1000.,double(stats.nav)/stats.n/1000.,
+            double(stats.hud)/stats.n/1000.,double(stats.gl)/stats.n/1000.,(unsigned long long)stats.heapPeak);
+        std::fclose(f);
+    }
+}
+template<class Reload> bool Start(Reload reload){
+    if(phase>=NerfLabSwitch::Count*Rounds()){
+        done=true;NerfSessionLog::Write("LAB","COMPLETE",true);return false;
+    }
+    const int index=phase%NerfLabSwitch::Count;
+    active=(phase/NerfLabSwitch::Count)%2?NerfLabSwitch::Count-1-index:index;
+    NerfLabSwitch::profile.store(active,std::memory_order_relaxed);
+    stats=Stats{};measuring=false;last=0;checkpoint=0;
+    NerfSessionLog::Write("LAB","START phase="+std::to_string(phase+1)+
+        " of="+std::to_string(NerfLabSwitch::Count*Rounds())+" profile="+NerfLabSwitch::Names[active]+
+        " warmup_s="+std::to_string(Warm())+" measure_s="+std::to_string(Seconds()),true);
+    std::srand(12345u+unsigned(phase/NerfLabSwitch::Count));
+    reload();
+    phaseBegin=NerfFrameMetrics::Now();
+    return true;
+}
+template<class Reload> bool Step(bool correctMap,Reload reload){
+    static const bool enabled=VitaConfigInt("lab_autorun",1)!=0;
+    if(!enabled)return true;
+    if(done)return false;
+    if(!started){
+        started=true;
+        std::remove(VITA_DATA_ROOT "/lab-results-prev.csv");
+        std::rename(Csv,VITA_DATA_ROOT "/lab-results-prev.csv");
+        if(FILE* f=std::fopen(Csv,"w")){
+            std::fputs("phase,round,profile,frames,seconds,fps,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,over33_pct,over50_count,over100_count,tick_ms,draw_ms,nav_ms,hud_ms,gl_wait_ms,heap_peak_bytes\n",f);
+            std::fclose(f);
+        }
+        return Start(reload);
+    }
+    if(!correctMap){
+        NerfSessionLog::Write("LAB","map changed unexpectedly; retrying current phase",true);
+        return Start(reload);
+    }
+    const uint64_t now=NerfFrameMetrics::Now();
+    const uint64_t warm=uint64_t(Warm())*1000000;
+    if(now-phaseBegin<warm){last=now;return true;}
+    if(!measuring){
+        measuring=true;last=now;checkpoint=now;
+        NerfSessionLog::Write("LAB","MEASURE phase="+std::to_string(phase+1),true);return true;
+    }
+    if(last && now>last)stats.Add(now-last);
+    last=now;
+    if(stats.us>=uint64_t(Seconds())*1000000){
+        Report(true);++phase;return Start(reload);
+    }
+    if(now-checkpoint>=30000000){Report(false);checkpoint=now;}
+    return true;
+}
+}
+''')
+replace(loop,'#include "NerfHudWarm.h"','#include "NerfHudWarm.h"\n#include "NerfLabRunner.h"')
+replace(loop,"        NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs);",
+    '''        if(!NerfLab::Step(LevelPackage && LevelPackage->GetPackageName().ToString()=="PM-Amateur",[&](){
+            ClientTravelInfo.TravelType=ETravelType::TRAVEL_Absolute;
+            LoadMap(UnrealURL("PM-Amateur.nrf?Game=NerfI.DeathMatchGame?Name=Player1?Class=NerfKids.Ted?team=0?Difficulty=1"),{});
+            LoginPlayer();
+            CalcTimeElapsed();
+        })){quit=true;break;}
+        NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs);''')
+# Verify the switch isolates baseline and individual toggles on host.
+replace(test,'#include "NerfShadowBlur.h"','#include "NerfShadowBlur.h"\n#include "NerfLabSwitch.h"')
+replace(test,"    return 0;\n}",'''    using namespace NerfLabSwitch;
+    profile.store(0);assert(Value(Routes,1)==1 && Value(Vbo,1)==1);
+    profile.store(1);assert(Value(Routes,1)==0 && Value(Vbo,1)==1);
+    profile.store(8);assert(Value(Vbo,1)==0 && Value(Routes,1)==1);
+    profile.store(13);assert(Value(LightJobMin,768)==256 && Value(MeshMin,64)==32);
+    profile.store(0);assert(Value(LightJobMin,768)==768);
+    return 0;
+}''')
+print("LAB01: separate app NERFLAB01, separate data directory, 14 live profiles, 2 counterbalanced rounds, automatic map resets and CSV.")
+
+
+# Long-run durability: retain completed CSV rows across forced exits.
+# A resumed phase is reloaded and warmed up rather than mixing partial
+# runs. Keep the previous CSV if the plan/version changes.
+p=vita/"NerfLabRunner.h"
+replace(p,"#include <cstdint>","#include <cstdint>\n#include <string>\n#include <vector>\n#include <psp2/kernel/processmgr.h>")
+replace(p,"inline uint64_t phaseBegin=0,last=0,checkpoint=0;",
+    "inline uint64_t phaseBegin=0,last=0,checkpoint=0,powerTick=0;")
+replace(p,"inline void Report(bool final){\n    if(!stats.n || !stats.us)return;",
+    "inline bool Report(bool final){\n    if(!stats.n || !stats.us)return false;")
+replace(p,'    if(final)if(FILE* f=std::fopen(Csv,"a")){',
+    '''    if(final){
+        FILE* f=std::fopen(Csv,"a");
+        if(!f){NerfSessionLog::Write("LAB","ERROR CSV open failed",true);return false;}''')
+replace(p,'        std::fprintf(f,"%d,%d,%s,%llu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%llu\\n",',
+    '        const int wrote=std::fprintf(f,"%d,%d,%s,%llu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%llu\\n",')
+replace(p,"        std::fclose(f);\n    }\n}\ntemplate<class Reload> bool Start",
+    '''        const int closed=std::fclose(f);
+        if(wrote<=0 || closed!=0){NerfSessionLog::Write("LAB","ERROR CSV write failed",true);return false;}
+    }
+    return true;
+}
+inline int ProfileForPhase(int n){
+    const int index=n%NerfLabSwitch::Count;
+    return (n/NerfLabSwitch::Count)%2?NerfLabSwitch::Count-1-index:index;
+}
+inline constexpr const char* Header="phase,round,profile,frames,seconds,fps,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,over33_pct,over50_count,over100_count,tick_ms,draw_ms,nav_ms,hud_ms,gl_wait_ms,heap_peak_bytes\\n";
+inline bool InitCsv(){
+    const std::string plan=std::string("LAB01-PLAN-2 ")+std::to_string(Seconds())+" "+
+        std::to_string(Warm())+" "+std::to_string(Rounds())+" "+std::to_string(NerfLabSwitch::Count)+"\\n";
+    const char* planPath=VITA_DATA_ROOT "/lab-plan.txt";
+    bool resume=false;
+    if(FILE* f=std::fopen(planPath,"r")){
+        char line[128]{};
+        resume=std::fgets(line,sizeof(line),f) && plan==line;
+        std::fclose(f);
+    }
+    resume=resume && VitaConfigInt("lab_resume",1)!=0;
+    std::vector<std::string> rows;
+    if(resume)if(FILE* f=std::fopen(Csv,"r")){
+        char line[1024]{};
+        if(std::fgets(line,sizeof(line),f) && std::string(line)==Header){
+            while(rows.size()<size_t(NerfLabSwitch::Count*Rounds()) && std::fgets(line,sizeof(line),f)){
+                const std::string row=line;
+                if(row.empty() || row.back()!='\\n' || std::count(row.begin(),row.end(),',')!=19)break;
+                int n=0,round=0;char name[80]{};
+                if(std::sscanf(line,"%d,%d,%79[^,]",&n,&round,name)!=3 ||
+                   n!=int(rows.size())+1 || round!=int(rows.size())/NerfLabSwitch::Count+1 ||
+                   std::string(name)!=NerfLabSwitch::Names[ProfileForPhase(n-1)])break;
+                rows.push_back(row);
+            }
+        }
+        std::fclose(f);
+    }
+    if(!resume){
+        std::remove(VITA_DATA_ROOT "/lab-results-prev.csv");
+        std::rename(Csv,VITA_DATA_ROOT "/lab-results-prev.csv");
+    }
+    const std::string tmp=std::string(Csv)+".tmp";
+    FILE* f=std::fopen(tmp.c_str(),"w");
+    if(!f)return false;
+    bool ok=std::fputs(Header,f)>=0;
+    for(const auto& row:rows)if(std::fputs(row.c_str(),f)<0)ok=false;
+    if(std::fclose(f)!=0)ok=false;
+    if(!ok || std::rename(tmp.c_str(),Csv)!=0)return false;
+    f=std::fopen(planPath,"w");
+    if(!f)return false;
+    ok=std::fputs(plan.c_str(),f)>=0;
+    if(std::fclose(f)!=0)ok=false;
+    if(!ok)return false;
+    phase=int(rows.size());
+    NerfSessionLog::Write("LAB","resume_completed_phases="+std::to_string(phase),true);
+    return true;
+}
+template<class Reload> bool Start''')
+replace(p,"    const int index=phase%NerfLabSwitch::Count;\n    active=(phase/NerfLabSwitch::Count)%2?NerfLabSwitch::Count-1-index:index;",
+    "    active=ProfileForPhase(phase);")
+replace(p,'''        std::remove(VITA_DATA_ROOT "/lab-results-prev.csv");
+        std::rename(Csv,VITA_DATA_ROOT "/lab-results-prev.csv");
+        if(FILE* f=std::fopen(Csv,"w")){
+            std::fputs("phase,round,profile,frames,seconds,fps,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,over33_pct,over50_count,over100_count,tick_ms,draw_ms,nav_ms,hud_ms,gl_wait_ms,heap_peak_bytes\\n",f);
+            std::fclose(f);
+        }''',
+    '''        if(!InitCsv()){NerfSessionLog::Write("LAB","ERROR cannot initialize CSV; aborting",true);return false;}''')
+replace(p,"    const uint64_t now=NerfFrameMetrics::Now();\n    const uint64_t warm=",
+    """    const uint64_t now=NerfFrameMetrics::Now();
+    if(now-powerTick>=10000000){
+        sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);powerTick=now;
+    }
+    const uint64_t warm=""")
+replace(p,"        Report(true);++phase;return Start(reload);",
+    "        if(!Report(true)){done=true;return false;}++phase;return Start(reload);")
+cfg.write_text(cfg.read_text()+"lab_resume=1\n")
+print("LAB01: durable resume from completed phase CSV, periodic system idle tick, stop on storage failure.")
+
+
+# LAB02: robust startup, independent game files, and delayed first travel.
+# Missing assets are a likely startup failure, not a confirmed diagnosis.
+replace(cmake,'"01.00"','"01.01"')
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("LAB01-B28","LAB02-B28"))
+main.write_text(main.read_text().replace("Performance LAB01: main started","Performance LAB02: main started"))
+replace(main,'#include <psp2/io/stat.h>','#include <psp2/io/stat.h>\n#include <psp2/io/dirent.h>')
+replace(main,"\t// Files the VPK brings along",r'''
+    // Stage a private copy of the user's own installed assets. Never
+    // rename or modify the normal game's files. Preserve any lab files
+    // already present, and reject incomplete new copies.
+    bool LabCopyTree(const std::string& from,const std::string& to,int depth=0)
+    {
+        if(depth>16)return false;
+        sceIoMkdir(to.c_str(),0777);
+        const SceUID dir=sceIoDopen(from.c_str());
+        if(dir<0)return false;
+        bool ok=true;
+        SceIoDirent entry{};
+        int rc=0;
+        while(ok && (rc=sceIoDread(dir,&entry))>0){
+            const std::string name=entry.d_name;
+            if(name=="." || name==".." || name.empty())continue;
+            if(depth==0 && (name=="Save" || name=="save" || name=="Saves" || name=="saves"))continue;
+            const std::string src=from+"/"+name,dst=to+"/"+name;
+            if(SCE_S_ISDIR(entry.d_stat.st_mode)){
+                ok=LabCopyTree(src,dst,depth+1);
+            }else if(SCE_S_ISREG(entry.d_stat.st_mode) && !FolderExists(dst)){
+                const std::string tmp=dst+".lab-copying";
+                std::remove(tmp.c_str());
+                SceIoStat check{};
+                ok=CopyFile(src,tmp) && sceIoGetstat(tmp.c_str(),&check)>=0 &&
+                   check.st_size==entry.d_stat.st_size && sceIoRename(tmp.c_str(),dst.c_str())>=0;
+                if(!ok){std::remove(tmp.c_str());Log(("LAB asset copy failed: "+dst).c_str());}
+            }
+            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+        }
+        sceIoDclose(dir);
+        return ok && rc>=0;
+    }
+    bool LabAssetsPresent(const std::string& path)
+    {
+        return (FolderExists(path+"/System/Nerf.exe") || FolderExists(path+"/System/nerf.exe")) &&
+            (FolderExists(path+"/Maps/PM-Amateur.nrf") || FolderExists(path+"/Maps/PM-Amateur.NRF")) &&
+            (FolderExists(path+"/System/Engine.u") || FolderExists(path+"/System/engine.u"));
+    }
+
+	// Files the VPK brings along''')
+replace(main,'Log(("game: " + gameFolder).c_str());',
+    '''if(!LabAssetsPresent(gameFolder)){
+        const std::string original="ux0:data/nerfvita/game";
+        Log("LAB startup: private game assets incomplete");
+        if(LabAssetsPresent(original)){
+            Log("LAB startup: staging private game assets from normal installation");
+            if(!LabCopyTree(original,gameFolder))Log("LAB startup: asset copy failed; check free storage");
+        }
+        if(!LabAssetsPresent(gameFolder)){
+            Log("LAB startup: missing Nerf.exe, Engine.u or PM-Amateur.nrf");
+            Log("LAB startup: copy the original game folder to ux0:data/nerflab/game");
+            VitaLogWriter::Flush();
+            return 1;
+        }
+    }
+    Log("LAB startup: required assets present");
+    Log(("game: " + gameFolder).c_str());''')
+# Avoid changing level before initial renderer/GL queue/input startup.
+# Log the exact travel boundary and catch errors from map setup.
+p=vita/"NerfLabRunner.h"
+replace(p,"    if(!started){\n        started=true;",
+    """    if(!started){
+        static const unsigned waitFrames=120;
+        if(NerfFrameMetrics::frame<waitFrames)return true;
+        started=true;
+        NerfSessionLog::Write("LAB","startup rendered 120 frames; initializing test plan",true);""")
+replace(p,"    reload();\n    phaseBegin=NerfFrameMetrics::Now();",
+    """    NerfSessionLog::Write("LAB","travel begin",true);
+    try{reload();}
+    catch(const std::exception& e){
+        NerfSessionLog::Write("LAB",std::string("travel failed: ")+e.what(),true);done=true;return false;
+    }catch(...){
+        NerfSessionLog::Write("LAB","travel failed: unknown exception",true);done=true;return false;
+    }
+    NerfSessionLog::Write("LAB","travel complete; warmup begins",true);
+    phaseBegin=NerfFrameMetrics::Now();""")
+replace(p,"#include <string>","#include <string>\n#include <exception>")
+replace(loop,'LoadMap(UnrealURL("PM-Amateur.nrf?Game=NerfI.DeathMatchGame?Name=Player1?Class=NerfKids.Ted?team=0?Difficulty=1"),{});',
+    '''LoadMap(UnrealURL(GetDefaultURL("PM-Amateur.nrf"),
+                UnrealURL("PM-Amateur.nrf?Game=NerfI.DeathMatchGame?Name=Player1?Class=NerfKids.Ted?team=0?Difficulty=1")),{});''')
+print("LAB02: private asset staging, explicit startup validation, delayed travel after 120 frames and durable travel checkpoints.")
+
+
+# LAB03: actual local player movement through the same input fields
+# used by the Vita port. No SetLocation, teleporting, noclip or
+# scripted bot tick skipping. Separate measurement files from LAB02.
+replace(cmake,'"01.01"','"01.02"')
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-LAB01.cfg","render-LAB03.cfg"))
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("LAB02-B28","LAB03-MovingPlayer").replace("nerf-lab","nerf-lab03"))
+main.write_text(main.read_text().replace("Performance LAB02: main started","Performance LAB03: main started")
+    .replace("nerf-lab.log","nerf-lab03.log").replace("LAB01 profile:","LAB03 profile:"))
+cfg.write_text(cfg.read_text().replace("benchmark_bots=-1","benchmark_bots=4")+
+    "lab_pilot=1\nlab_pilot_fire=1\nlab_pilot_route_ms=900\nlab_pilot_speed=6000\n")
+# Pilot works entirely on the engine thread. It uses a deterministic
+# waypoint selection, normal reachability tests and normal player input.
+# It never retains actor pointers across frames or level transitions.
+(vita/"NerfLabPilot.h").write_text(r'''#pragma once
+#include "NerfLabRunner.h"
+#include "Packages/Engine/Actors/Pawn/UPlayerPawn.h"
+#include "Packages/Engine/Actors/NavigationPoint/UNavigationPoint.h"
+#include "Packages/Engine/Actors/Info/ULevelInfo.h"
+#include <cmath>
+#include <algorithm>
+#include <array>
+namespace NerfLabPilot {
+struct Pilot {
+    int phase=-1;
+    bool valid=false,goalValid=false;
+    vec3 last{},goal{},previousGoal{};
+    uint64_t lastPlan=0,lastSample=0,lastFire=0,lastJump=0,lastLog=0;
+    uint64_t recoveryUntil=0,lastRespawn=0,stuckSince=0;
+    unsigned recovery=0,plans=0,fire=0,jumps=0,respawns=0,checks=0;
+    double moved=0,measureMoved=0;
+    unsigned measureFrames=0,measureMoving=0;
+    uint64_t pilotUs=0;
+    uint32_t rng=12345;
+    float turnSign=1.f;
+    float lastYaw=0;
+    unsigned yawStill=0;
+    void Reset(int n){
+        *this=Pilot{};
+        phase=n;rng=12345u+unsigned(n/NerfLabSwitch::Count);
+    }
+    uint32_t Random(){rng=rng*1664525u+1013904223u;return rng;}
+};
+inline Pilot pilot;
+inline float Wrap(float a){return std::remainder(a,6.28318530718f);}
+inline float XY2(vec3 a){return a.x*a.x+a.y*a.y;}
+inline bool Active(){
+    static const bool enabled=VitaConfigInt("lab_pilot",1)!=0;
+    return enabled && NerfLab::started && !NerfLab::done;
+}
+inline void Report(bool final){
+    if(!Active())return;
+    const auto& p=pilot;
+    const double moving=p.measureFrames?100.0*p.measureMoving/p.measureFrames:0;
+    NerfSessionLog::Write("LAB_MOTION","phase="+std::to_string(NerfLab::phase+1)+
+        " profile="+NerfLabSwitch::Names[NerfLab::active]+" final="+std::to_string(final)+
+        " distance="+std::to_string(p.measureMoved)+" moving_pct="+std::to_string(moving)+
+        " frames="+std::to_string(p.measureFrames)+" plans="+std::to_string(p.plans)+
+        " reach_checks="+std::to_string(p.checks)+" recoveries="+std::to_string(p.recovery)+
+        " fire_commands="+std::to_string(p.fire)+" jumps="+std::to_string(p.jumps)+
+        " respawns="+std::to_string(p.respawns)+" pilot_us="+std::to_string(p.pilotUs),true);
+}
+inline bool PickGoal(UPlayerPawn* player,ULevelInfo* info){
+    auto& p=pilot;
+    struct Candidate{UNavigationPoint* node=nullptr;float score=-1e30f;};
+    std::array<Candidate,6> best{};
+    const vec3 pos=player->Location();
+    const float yaw=player->ViewRotation().YawRadians();
+    const vec3 fwd(std::cos(yaw),std::sin(yaw),0.f);
+    unsigned count=0;
+    for(auto* n=info->NavigationPointList();n && count<8192;n=n->nextNavigationPoint(),++count){
+        if(n->bDeleteMe())continue;
+        const vec3 d=n->Location()-pos;
+        const float ds=XY2(d);
+        if(ds<90.f*90.f || ds>850.f*850.f || std::abs(d.z)>96.f)continue;
+        const float dist=std::sqrt(ds);
+        const float align=(d.x*fwd.x+d.y*fwd.y)/dist;
+        const float repeat=XY2(n->Location()-p.previousGoal)<120.f*120.f?400.f:0.f;
+        const float score=220.f*align-std::abs(dist-360.f)*0.35f-repeat+
+            float(p.Random()&63u);
+        for(size_t i=0;i<best.size();++i)if(score>best[i].score){
+            for(size_t j=best.size()-1;j>i;--j)best[j]=best[j-1];
+            best[i]={n,score};break;
+        }
+    }
+    ++p.plans;
+    for(const auto& c:best){
+        if(!c.node)break;
+        ++p.checks;
+        if(player->ActorReachable(c.node,false)){
+            p.previousGoal=p.goal;p.goal=c.node->Location();p.goalValid=true;return true;
+        }
+    }
+    p.goalValid=false;return false;
+}
+struct Output {float forward=0,strafe=0,mouseX=0,mouseY=0;bool fire=false,jump=false,respawn=false;};
+inline Output Step(UPlayerPawn* player,ULevelInfo* info,float dt){
+    Output o{};
+    if(!Active() || !player || !info)return o;
+    auto& p=pilot;
+    if(p.phase!=NerfLab::phase)p.Reset(NerfLab::phase);
+    const auto begin=NerfFrameMetrics::Now();
+    struct Timer{uint64_t begin;~Timer(){if(NerfLab::measuring)pilot.pilotUs+=NerfFrameMetrics::Now()-begin;}}timer{begin};
+    const auto now=begin;
+    if(player->Health()<=0){
+        p.valid=false;p.goalValid=false;
+        if(now-p.lastRespawn>=1500000){o.respawn=true;p.lastRespawn=now;++p.respawns;}
+        return o;
+    }
+    static const int routeMs=std::clamp(VitaConfigInt("lab_pilot_route_ms",900),400,3000);
+    static const float speed=float(std::clamp(VitaConfigInt("lab_pilot_speed",6000),1000,9000));
+    static const bool shoot=VitaConfigInt("lab_pilot_fire",1)!=0;
+    const vec3 pos=player->Location();
+    const float yaw=player->ViewRotation().YawRadians();
+    if(p.valid){
+        const float d=std::sqrt(XY2(pos-p.last));
+        // Exclude spawn/teleport jumps from distance statistics.
+        if(d<220.f){
+            p.moved+=d;
+            if(NerfLab::measuring){
+                p.measureMoved+=d;++p.measureFrames;
+                if(d>0.30f)++p.measureMoving;
+            }
+        }
+    }else{
+        p.stuckSince=now;p.lastSample=now;p.valid=true;p.lastYaw=yaw;
+    }
+    p.last=pos;
+    if(now-p.lastSample>=1000000){
+        static double lastDistance=0;
+        if(p.moved<lastDistance+24.0 && now-p.stuckSince>=900000){
+            ++p.recovery;p.recoveryUntil=now+1100000;
+            p.turnSign=(p.Random()&1u)?1.f:-1.f;p.goalValid=false;p.lastPlan=0;
+            p.stuckSince=now;
+        }else if(p.moved>=lastDistance+24.0)p.stuckSince=now;
+        lastDistance=p.moved;
+        p.lastSample=now;
+    }
+    if(p.goalValid && XY2(p.goal-pos)<70.f*70.f)p.goalValid=false;
+    if(now>=p.recoveryUntil && (!p.lastPlan || now-p.lastPlan>=uint64_t(routeMs)*1000)){
+        if(!p.goalValid || now-p.lastPlan>=uint64_t(routeMs)*3000)PickGoal(player,info);
+        p.lastPlan=now;
+    }
+    float desired=yaw;
+    if(now<p.recoveryUntil){
+        desired=yaw+p.turnSign*1.15f;
+        o.forward=-speed*.45f;o.strafe=p.turnSign*speed*.65f;
+    }else if(p.goalValid){
+        const vec3 delta=p.goal-pos;
+        desired=std::atan2(delta.y,delta.x);
+        const float err=Wrap(desired-yaw);
+        o.forward=speed*(std::abs(err)<1.1f?1.f:.32f);
+        o.strafe=std::clamp(err*speed*.35f,-speed*.55f,speed*.55f);
+    }else{
+        // Follow free space with three local rays if no waypoint is
+        // reachable. Steering remains subject to collision and physics.
+        const vec3 eye=pos+vec3(0.f,0.f,16.f);
+        auto clear=[&](float a){return player->FastTrace(eye+vec3(std::cos(a)*170.f,std::sin(a)*170.f,0.f),eye);};
+        if(!clear(yaw)){
+            const bool l=clear(yaw+.85f),r=clear(yaw-.85f);
+            desired=yaw+(l&&!r?.85f:r&&!l?-.85f:p.turnSign*1.2f);
+            o.forward=speed*.35f;
+        }else{
+            desired=yaw+p.turnSign*.18f;o.forward=speed;
+        }
+    }
+    // Use the original aMouseX path rather than writing camera coordinates.
+    // Feedback on heading naturally adapts to actual script sensitivity.
+    const float err=Wrap(desired-yaw);
+    o.mouseX=std::clamp(err*1000.f,-1100.f,1100.f);
+    o.mouseY=std::clamp(std::sin(float(now-p.lastRespawn)*.000001f*.8f)*55.f,-60.f,60.f);
+    if(std::abs(Wrap(yaw-p.lastYaw))<.001f && std::abs(err)>.35f)++p.yawStill;
+    else p.yawStill=0;
+    p.lastYaw=yaw;
+    // If a game script ignores aMouseX, feed the other native turn axis.
+    // Caller applies it only after repeated no-turn observations.
+    if(p.yawStill>90)o.mouseX=std::clamp(err*1600.f,-1800.f,1800.f);
+    if(shoot && now-p.lastFire>=700000){o.fire=true;p.lastFire=now;++p.fire;}
+    if(now-p.lastJump>=4500000 && (now<p.recoveryUntil || (p.Random()&3u)==0)){
+        o.jump=true;p.lastJump=now;++p.jumps;
+    }
+    (void)dt;
+    return o;
+}
+}
+''')
+# Put the pilot after real input and before the normal player tick.
+# Preserve normal script firing and jump behavior by using ExecCommand.
+replace(loop,'#include "NerfLabRunner.h"','#include "NerfLabRunner.h"\n#include "NerfLabPilot.h"')
+replace(loop,"{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::input); UpdateInput(realTimeElapsed); }",
+    r'''{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::input);
+            UpdateInput(realTimeElapsed);
+            if(NerfLabPilot::Active() && LevelPackage &&
+                LevelPackage->GetPackageName().ToString()=="PM-Amateur" && viewport->Actor()){
+                auto* pawn=viewport->Actor();
+                auto out=NerfLabPilot::Step(pawn,LevelInfo,realTimeElapsed);
+                pawn->aBaseY()=out.forward;
+                pawn->aStrafe()=out.strafe;
+                if(pawn->HasProperty("aMouseX"))pawn->SetFloat("aMouseX",out.mouseX);
+                if(pawn->HasProperty("aMouseY"))pawn->SetFloat("aMouseY",out.mouseY);
+                if(NerfLabPilot::pilot.yawStill>90)pawn->aTurn()=out.mouseX;
+                pawn->bFire()=out.fire||out.respawn?1:0;
+                if(out.fire||out.respawn)ExecCommand({"Fire"});
+                if(out.jump)ExecCommand({"Jump"});
+                if(NerfLab::measuring && NerfLabPilot::pilot.measureFrames &&
+                    NerfFrameMetrics::Now()-NerfLabPilot::pilot.lastLog>=30000000){
+                    NerfLabPilot::pilot.lastLog=NerfFrameMetrics::Now();
+                    NerfLabPilot::Report(false);
+                }
+            }
+        }''')
+# Motion summaries at the end of each phase, with profile IDs. Keep
+# pilot data out of the earlier LAB02 CSV/resume files.
+p=vita/"NerfLabRunner.h"
+s=p.read_text().replace("LAB01-PLAN-2","LAB03-PLAN-1").replace("lab-results","lab03-results").replace("lab-plan.txt","lab03-plan.txt")
+p.write_text(s)
+replace(p,"inline Stats stats;","inline Stats stats;\ninline void (*MotionReport)(bool)=nullptr;")
+replace(p,"    if(final){\n        FILE* f=std::fopen(Csv,",
+    "    if(final && MotionReport)MotionReport(true);\n    if(final){\n        FILE* f=std::fopen(Csv,")
+replace(loop,"        if(!NerfLab::Step(LevelPackage &&",
+    "        NerfLab::MotionReport=NerfLabPilot::Report;\n        if(!NerfLab::Step(LevelPackage &&")
+# Fix per-phase displacement checkpoint state. Avoid static data
+# from the preceding phase affecting the first recovery decision.
+p=vita/"NerfLabPilot.h"
+replace(p,"double moved=0,measureMoved=0;","double moved=0,measureMoved=0,lastDistance=0;")
+replace(p,"        static double lastDistance=0;\n        if(p.moved<lastDistance+24.0",
+    "        if(p.moved<p.lastDistance+24.0")
+replace(p,"p.moved>=lastDistance+24.0","p.moved>=p.lastDistance+24.0")
+replace(p,"        lastDistance=p.moved;","        p.lastDistance=p.moved;")
+print("LAB03: native player-input autopilot, reachable waypoint selection, obstacle recovery, jump/fire/respawn, per-phase motion measurements.")
+
+
+# LAB03: motion validity is part of each durable CSV record.
+# Preserve the same phase schedule; a low-motion profile is flagged
+# rather than silently discarded or retried forever.
+p=vita/"NerfLabRunner.h"
+replace(p,"inline void (*MotionReport)(bool)=nullptr;",
+    """inline void (*MotionReport)(bool)=nullptr;
+struct MotionSnapshot{
+    double distance=0,movingPct=0;
+    uint64_t frames=0,us=0;
+    unsigned recoveries=0,fire=0;
+};
+inline MotionSnapshot (*MotionData)()=nullptr;""")
+replace(p,"    const double fps=double(stats.n)*1000000.0/double(stats.us);",
+    """    const MotionSnapshot motion=MotionData?MotionData():MotionSnapshot{};
+    const bool motionValid=motion.frames>0 && motion.movingPct>=30.0 && motion.distance>=500.0;
+    const double fps=double(stats.n)*1000000.0/double(stats.us);""")
+replace(p,'const int wrote=std::fprintf(f,"%d,%d,%s,%llu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%llu\\n",',
+    'const int wrote=std::fprintf(f,"%d,%d,%s,%llu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%llu,%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%llu,%.3f,%.3f,%llu,%.3f,%u,%u,%d\\n",')
+replace(p,"double(stats.hud)/stats.n/1000.,double(stats.gl)/stats.n/1000.,(unsigned long long)stats.heapPeak);\n        const int closed=",
+    """double(stats.hud)/stats.n/1000.,double(stats.gl)/stats.n/1000.,(unsigned long long)stats.heapPeak,
+            motion.distance,motion.movingPct,(unsigned long long)motion.frames,
+            double(motion.us)/stats.n/1000.,motion.recoveries,motion.fire,int(motionValid));
+        const int closed=""")
+replace(p,"gl_wait_ms,heap_peak_bytes\\n\";",
+    "gl_wait_ms,heap_peak_bytes,motion_distance_units,moving_pct,motion_frames,pilot_ms,recoveries,fire_commands,motion_valid\\n\";")
+replace(p,"std::count(row.begin(),row.end(),',')!=19",
+    "std::count(row.begin(),row.end(),',')!=26")
+replace(p,"LAB03-PLAN-1","LAB03-PLAN-2")
+replace(loop,"NerfLab::MotionReport=NerfLabPilot::Report;",
+    "NerfLab::MotionReport=NerfLabPilot::Report;\n        NerfLab::MotionData=NerfLabPilot::Snapshot;")
+p=vita/"NerfLabPilot.h"
+replace(p,"    uint64_t recoveryUntil=0,lastRespawn=0,stuckSince=0;",
+    "    uint64_t recoveryUntil=0,lastRespawn=0,stuckSince=0,phaseStamp=0,lastGoalPlan=0;")
+replace(p,"    if(p.phase!=NerfLab::phase)p.Reset(NerfLab::phase);",
+    """    if(p.phase!=NerfLab::phase || p.phaseStamp!=NerfLab::phaseBegin){
+        p.Reset(NerfLab::phase);p.phaseStamp=NerfLab::phaseBegin;
+        NerfSessionLog::Write("LAB_MOTION","pilot active phase="+std::to_string(p.phase+1),true);
+    }""")
+replace(p,"inline void Report(bool final){",r'''inline NerfLab::MotionSnapshot Snapshot(){
+    const auto& p=pilot;
+    NerfLab::MotionSnapshot out;
+    out.distance=p.measureMoved;out.frames=p.measureFrames;out.us=p.pilotUs;
+    out.movingPct=p.measureFrames?100.0*p.measureMoving/p.measureFrames:0;
+    out.recoveries=p.recovery;out.fire=p.fire;return out;
+}
+inline void Report(bool final){''')
+replace(p,"    if(player->Health()<=0){",
+    "    if(NerfLab::measuring)++p.measureFrames;\n    if(player->Health()<=0){")
+replace(p,"                p.measureMoved+=d;++p.measureFrames;",
+    "                p.measureMoved+=d;")
+replace(p,"p.stuckSince=now;p.lastSample=now;p.valid=true;p.lastYaw=yaw;",
+    "p.stuckSince=now;p.lastSample=now;p.valid=true;p.lastYaw=yaw;p.lastDistance=p.moved;")
+replace(p,"p.turnSign=(p.Random()&1u)?1.f:-1.f;",
+    "p.turnSign=(p.Random()&0x80000000u)?1.f:-1.f;")
+replace(p,"        if(!p.goalValid || now-p.lastPlan>=uint64_t(routeMs)*3000)PickGoal(player,info);",
+    """        if(!p.goalValid || now-p.lastGoalPlan>=uint64_t(routeMs)*3000){
+            PickGoal(player,info);p.lastGoalPlan=now;
+        }""")
+replace(p,"float(now-p.lastRespawn)*.000001f*.8f",
+    "float(now-p.phaseStamp)*.000001f*.8f")
+# Distinguish profiling overhead from game cost. Capture the fallback
+# steering direction every 150 ms rather than raycasting on every frame.
+replace(p,"    float lastYaw=0;",
+    "    float lastYaw=0,freeHeading=0;\n    uint64_t lastRay=0;\n    bool freeAhead=true;")
+replace(p,"""        if(!clear(yaw)){
+            const bool l=clear(yaw+.85f),r=clear(yaw-.85f);
+            desired=yaw+(l&&!r?.85f:r&&!l?-.85f:p.turnSign*1.2f);
+            o.forward=speed*.35f;
+        }else{
+            desired=yaw+p.turnSign*.18f;o.forward=speed;
+        }""",
+    """        if(!p.lastRay || now-p.lastRay>=150000){
+            p.freeAhead=clear(yaw);
+            if(!p.freeAhead){
+                const bool l=clear(yaw+.85f),r=clear(yaw-.85f);
+                p.freeHeading=yaw+(l&&!r?.85f:r&&!l?-.85f:p.turnSign*1.2f);
+            }else p.freeHeading=yaw+p.turnSign*.18f;
+            p.lastRay=now;
+        }
+        desired=p.freeHeading;o.forward=speed*(p.freeAhead?1.f:.35f);""")
+# Host-test the math actually used in the pilot.
+(vita/"NerfPilotMath.h").write_text(r'''#pragma once
+#include <cmath>
+#include <algorithm>
+namespace NerfPilotMath {
+inline float Wrap(float a){return std::remainder(a,6.28318530718f);}
+inline float Turn(float error,bool alternate){
+    return alternate?std::clamp(error*1600.f,-1800.f,1800.f):
+        std::clamp(error*1000.f,-1100.f,1100.f);
+}
+}
+''')
+replace(p,'#include "NerfLabRunner.h"','#include "NerfLabRunner.h"\n#include "NerfPilotMath.h"')
+replace(p,"inline float Wrap(float a){return std::remainder(a,6.28318530718f);}",
+    "inline float Wrap(float a){return NerfPilotMath::Wrap(a);}")
+replace(p,"o.mouseX=std::clamp(err*1000.f,-1100.f,1100.f);","o.mouseX=NerfPilotMath::Turn(err,false);")
+replace(p,"if(p.yawStill>90)o.mouseX=std::clamp(err*1600.f,-1800.f,1800.f);",
+    "if(p.yawStill>90)o.mouseX=NerfPilotMath::Turn(err,true);")
+replace(test,'#include "NerfLabSwitch.h"','#include "NerfLabSwitch.h"\n#include "NerfPilotMath.h"')
+replace(test,"    return 0;\n}",'''    assert(std::abs(NerfPilotMath::Wrap(6.28318530718f+.5f)-.5f)<.00001f);
+    assert(NerfPilotMath::Turn(3.f,false)==1100.f);
+    assert(NerfPilotMath::Turn(-3.f,true)==-1800.f);
+    assert(NerfPilotMath::Turn(0.f,false)==0.f);
+    return 0;
+}''')
+print("LAB03: motion quality in CSV, separate pilot time, replan and recovery safeguards, deterministic steering math test.")
+
+
+
+# LAB05: B29 control and isolated post-B29 experiments. Keep LAB03's
+# player pilot, validated CSV and original map travel. No endurance loop.
+replace(cmake,'"01.02"','"01.04"')
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-LAB03.cfg","render-LAB05.cfg")
+        .replace("workload-B28.pending","workload-LAB05.pending")
+        .replace("gpu-B28-trial.pending","gpu-LAB05-trial.pending")
+        .replace("vbo-B28-trial.pending","vbo-LAB05-trial.pending"))
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("LAB03-MovingPlayer","LAB05-B30").replace("nerf-lab03","nerf-lab05"))
+main.write_text(main.read_text().replace("Performance LAB03: main started","Performance LAB05: main started")
+    .replace("nerf-lab03.log","nerf-lab05.log").replace("LAB03 profile:","LAB05 profile:"))
+cfg.write_text(cfg.read_text().replace("lab_seconds=240","lab_seconds=300").replace("lab_rounds=2","lab_rounds=1")
+    .replace("lab_resume=1","lab_resume=0").replace("section_timers=1","section_timers=0")
+    .replace("nav_budget_us=6000","nav_budget_us=8000"))
+(vita/"NerfLab05Plan.h").write_text(r'''#pragma once
+namespace NerfLab05Plan {
+inline constexpr int Count=5;
+inline constexpr const char* Names[Count]={
+    "B29_CONTROL_A","NAV_STATIC_CACHE_RESTORED","CPU_MESH_WORKERS",
+    "SMALL_EXACT_VBO","B29_CONTROL_B"
+};
+inline constexpr int Profiles[Count]={0,14,15,16,0};
+inline constexpr unsigned MaxRetries=1;
+inline constexpr unsigned MaxSeconds=2100;
+}
+''')
+p=vita/"NerfLabSwitch.h"
+replace(p,"    return baseline;",r'''    if(p==15){
+        if(k==GpuMesh)return 0;
+        if(k==MeshMin||k==MeshChunk)return 32;
+        if(k==MeshJobUs)return 30;
+    }
+    return baseline;''')
+# B29 accidentally couples static collision caches to verbose counters.
+# Keep the B29 control unchanged; restore only the cache eligibility in
+# profile 14. No dynamic collision result or bot decision is cached.
+src=trace.read_text()
+old="NerfNavDetail::Active()"
+assert src.count(old)>=2
+src=src.replace("&& NerfNavDetail::Active())",
+    "&& (NerfNavDetail::Active() || (NerfLabSwitch::profile.load(std::memory_order_relaxed)==14 && NerfFrameMetrics::navDepth!=0)))")
+trace.write_text(src)
+assert trace.read_text().count("==14 && NerfFrameMetrics::navDepth!=0")==2
+# Exercise the existing exact CPU vertex path instead of Cg offload.
+# Count actual worker claims within each synchronous mesh batch. These
+# counters are not physical core utilization, nor triangle counts.
+(vita/"NerfLab05Metrics.h").write_text(r'''#pragma once
+#include <atomic>
+#include <cstdint>
+namespace NerfLab05Metrics {
+inline uint64_t meshBatches=0,meshWorkerBatches=0,meshWorkerJobs=0;
+inline std::atomic<unsigned> vboHits{0};
+}
+''')
+src=meshfile.read_text()
+src='#include "NerfLab05Metrics.h"\n'+src
+old='VitaJobs::Run([](void* ctx,int p){(*static_cast<Job*>(ctx)->fn)(p);},&job,parts);'
+assert src.count(old)==2
+src=src.replace(old,r'''const unsigned before=VitaJobs::executed[1].load(std::memory_order_relaxed)+VitaJobs::executed[2].load(std::memory_order_relaxed);
+            VitaJobs::Run([](void* ctx,int p){(*static_cast<Job*>(ctx)->fn)(p);},&job,parts);
+            const unsigned after=VitaJobs::executed[1].load(std::memory_order_relaxed)+VitaJobs::executed[2].load(std::memory_order_relaxed);
+            ++NerfLab05Metrics::meshBatches;
+            if(after>before){++NerfLab05Metrics::meshWorkerBatches;NerfLab05Metrics::meshWorkerJobs+=after-before;}''')
+meshfile.write_text(src)
+# A narrow overlay-related experiment, not a full overlay-command cache:
+# admit smaller exact GPU vertex payloads (including possible weapon
+# batches). All draw calls and HUD/script callbacks remain intact.
+src=rd.read_text()
+src='#include "NerfLab05Metrics.h"\n'+src
+old='p.count<24 || size_t(p.count)*sizeof(NerfGpuVertex)>256u*1024'
+assert src.count(old)==1
+src=src.replace(old,'p.count<(NerfLabSwitch::profile.load(std::memory_order_relaxed)==16?12:24) || size_t(p.count)*sizeof(NerfGpuVertex)>256u*1024')
+old='        return e.vbo;'
+assert src.count(old)==1
+src=src.replace(old,'        if(e.vbo)NerfLab05Metrics::vboHits.fetch_add(1,std::memory_order_relaxed);\n'+old)
+rd.write_text(src)
+# New bounded plan, independent results and two control anchors.
+p=vita/"NerfLabRunner.h"
+src=p.read_text().replace("lab03-results","lab05-results").replace("lab03-plan.txt","lab05-plan.txt").replace("LAB03-PLAN-2","LAB05-PLAN-1")
+src=src.replace("NerfLabSwitch::Count","NerfLab05Plan::Count").replace("NerfLabSwitch::Names","NerfLab05Plan::Names")
+src=src.replace("NerfLabSwitch::profile.store(active,std::memory_order_relaxed);","NerfLabSwitch::profile.store(NerfLab05Plan::Profiles[active],std::memory_order_relaxed);")
+p.write_text(src)
+replace(p,'#include "NerfLabSwitch.h"','#include "NerfLabSwitch.h"\n#include "NerfLab05Plan.h"\n#include "NerfLab05Metrics.h"')
+replace(p,'inline int Rounds(){static const int n=std::clamp(VitaConfigInt("lab_rounds",2),1,4);return n;}','inline int Rounds(){return 1;}')
+replace(p,'inline int Seconds(){static const int n=std::clamp(VitaConfigInt("lab_seconds",240),30,1800);return n;}','inline int Seconds(){static const int n=std::clamp(VitaConfigInt("lab_seconds",300),60,300);return n;}')
+replace(p,'inline Stats stats;',r'''inline Stats stats;
+inline uint64_t suiteStart=0;
+inline unsigned retries=0;
+inline unsigned vboStart=0;
+inline uint64_t meshStart=0,meshWorkersStart=0,meshJobsStart=0;''')
+replace(p,'    uint64_t tick=0,draw=0,nav=0,hud=0,gl=0,io=0,heapPeak=0;',
+    '    uint64_t tick=0,draw=0,nav=0,hud=0,gl=0,io=0,heapPeak=0,overlays=0,navFrames=0,navOver=0;\n    std::array<uint64_t,2049> navBins{},overlayBins{};')
+replace(p,'        nav+=NerfFrameMetrics::nav;hud+=NerfFrameMetrics::postRender;',
+    '''        nav+=NerfFrameMetrics::nav;hud+=NerfFrameMetrics::postRender;
+        overlays+=NerfFrameMetrics::renderOverlays;
+        ++overlayBins[std::min<uint64_t>(2048,NerfFrameMetrics::renderOverlays/500)];
+        if(NerfFrameMetrics::navCalls){
+            ++navFrames;navOver+=NerfFrameMetrics::nav>8000;
+            ++navBins[std::min<uint64_t>(2048,NerfFrameMetrics::nav/500)];
+        }''')
+replace(p,'    double P(unsigned percent)const{',r'''    static double Median(const std::array<uint64_t,2049>& h,uint64_t count){
+        if(!count)return 0;
+        uint64_t seen=0;
+        for(size_t i=0;i<h.size();++i){seen+=h[i];if(seen>=(count+1)/2)return double(i)*.5;}
+        return 1024.;
+    }
+    double P(unsigned percent)const{''')
+replace(p,'    if(final && MotionReport)MotionReport(true);',r'''    if(final && MotionReport)MotionReport(true);
+    if(final){
+        NerfSessionLog::Write("LAB05_DETAIL","phase="+std::to_string(phase+1)+
+            " nav_active_frames="+std::to_string(stats.navFrames)+
+            " nav_over_8ms="+std::to_string(stats.navOver)+
+            " nav_active_p50_ms="+std::to_string(Stats::Median(stats.navBins,stats.navFrames))+
+            " overlays_p50_ms="+std::to_string(Stats::Median(stats.overlayBins,stats.n))+
+            " overlays_mean_ms="+std::to_string(double(stats.overlays)/stats.n/1000.)+
+            " mesh_batches="+std::to_string(NerfLab05Metrics::meshBatches-meshStart)+
+            " mesh_worker_batches="+std::to_string(NerfLab05Metrics::meshWorkerBatches-meshWorkersStart)+
+            " mesh_worker_jobs="+std::to_string(NerfLab05Metrics::meshWorkerJobs-meshJobsStart)+
+            " vbo_hits="+std::to_string(NerfLab05Metrics::vboHits.load(std::memory_order_relaxed)-vboStart),true);
+    }''')
+replace(p,'        started=true;','        started=true;suiteStart=NerfFrameMetrics::Now();')
+replace(p,'''    if(!correctMap){
+        NerfSessionLog::Write("LAB","map changed unexpectedly; retrying current phase",true);
+        return Start(reload);
+    }''',r'''    if(suiteStart && NerfFrameMetrics::Now()-suiteStart>=uint64_t(NerfLab05Plan::MaxSeconds)*1000000){
+        NerfSessionLog::Write("LAB","STOP absolute active-process time limit; partial phase excluded",true);
+        done=true;return false;
+    }
+    if(!correctMap){
+        if(retries++>=NerfLab05Plan::MaxRetries){
+            NerfSessionLog::Write("LAB","STOP unexpected map change retry limit; partial phase excluded",true);
+            done=true;return false;
+        }
+        NerfSessionLog::Write("LAB","map changed unexpectedly; one bounded retry",true);
+        return Start(reload);
+    }''')
+replace(p,'        measuring=true;last=now;checkpoint=now;',r'''        measuring=true;last=now;checkpoint=now;
+        meshStart=NerfLab05Metrics::meshBatches;
+        meshWorkersStart=NerfLab05Metrics::meshWorkerBatches;
+        meshJobsStart=NerfLab05Metrics::meshWorkerJobs;
+        vboStart=NerfLab05Metrics::vboHits.load(std::memory_order_relaxed);''')
+replace(p,'if(!Report(true)){done=true;return false;}++phase;return Start(reload);','if(!Report(true)){done=true;return false;}++phase;retries=0;return Start(reload);')
+replace(p,'std::srand(12345u+unsigned(phase/NerfLab05Plan::Count));','std::srand(12345u);')
+p=vita/"NerfLabPilot.h"
+p.write_text(p.read_text().replace("NerfLabSwitch::Names","NerfLab05Plan::Names").replace("rng=12345u+unsigned(n/NerfLabSwitch::Count);","rng=12345u;"))
+replace(test,'#include "NerfPilotMath.h"','#include "NerfPilotMath.h"\n#include "NerfLab05Plan.h"')
+replace(test,"    return 0;\n}",r'''    assert(NerfLab05Plan::Count==5 && NerfLab05Plan::MaxRetries==1);
+    assert(NerfLab05Plan::Profiles[0]==0 && NerfLab05Plan::Profiles[4]==0);
+    NerfLabSwitch::profile.store(15);
+    assert(NerfLabSwitch::Value(NerfLabSwitch::GpuMesh,1)==0);
+    assert(NerfLabSwitch::Value(NerfLabSwitch::MeshMin,64)==32);
+    NerfLabSwitch::profile.store(0);
+    return 0;
+}''')
+print("LAB05: B29 control, restored exact nav caches, CPU mesh-worker path, smaller exact VBO experiment, repeat control; capped retries and active-process duration.")
