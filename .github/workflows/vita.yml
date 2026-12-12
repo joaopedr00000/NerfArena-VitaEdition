@@ -1,7 +1,7 @@
-name: B28 - native Vita experimental build
+name: B29 - native Vita experimental build
 on:
   push:
-    branches: [main]
+    branches: [experimental/b29-lab04-baseline]
     paths: ['tools/**', 'assets/livearea/**', '.github/workflows/vita.yml']
   workflow_dispatch:
 permissions:
@@ -28,6 +28,9 @@ jobs:
           bash tools/prepare.sh 2>&1 | tee work/prepare.log
           g++ -std=c++17 -Wall -Wextra -Werror work/flipendo/vita/NerfRouteSolverTest.cpp -o work/test_shared_routes
           work/test_shared_routes
+          grep -Fx 'benchmark_bots=4' work/flipendo/vita/render.cfg
+          grep -Fx 'fps_lock=60' work/flipendo/vita/render.cfg
+          if grep -Eq '^lab_(autorun|pilot)=' work/flipendo/vita/render.cfg; then exit 1; fi
       - name: Compile with VitaSDK
         run: |
           set -o pipefail
@@ -61,21 +64,21 @@ jobs:
               echo "Vita ELF segment overlap with padding $pad; trying another alignment"
             done
             test "$built" = 1
-            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B28.elf \;
+            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B29.elf \;
             test -s build/nerfvita.vpk
             cd build
-            mv nerfvita.vpk NerfArena-Vita-B28.vpk
-            sha256sum NerfArena-Vita-B28.vpk > NerfArena-Vita-B28.vpk.sha256
-            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita-B28.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.28\" in z.read(\"sce_sys/param.sfo\"); import struct; s=z.read(\"sce_sys/param.sfo\"); k,d,n=struct.unpack_from(\"<III\",s,8); entries=[struct.unpack_from(\"<HHIII\",s,20+i*16) for i in range(n)]; a=[struct.unpack_from(\"<I\",s,d+e[4])[0] for e in entries if s[k+e[0]:].split(bytes([0]),1)[0]==b\"ATTRIBUTE2\"]; assert a==[12],a; assert b\"NERF00001\" in z.read(\"sce_sys/param.sfo\")"
+            mv nerfvita.vpk NerfArena-Vita-B29.vpk
+            sha256sum NerfArena-Vita-B29.vpk > NerfArena-Vita-B29.vpk.sha256
+            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita-B29.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.29\" in z.read(\"sce_sys/param.sfo\"); import struct; s=z.read(\"sce_sys/param.sfo\"); k,d,n=struct.unpack_from(\"<III\",s,8); entries=[struct.unpack_from(\"<HHIII\",s,20+i*16) for i in range(n)]; a=[struct.unpack_from(\"<I\",s,d+e[4])[0] for e in entries if s[k+e[0]:].split(bytes([0]),1)[0]==b\"ATTRIBUTE2\"]; assert a==[12],a; assert b\"NERF00001\" in z.read(\"sce_sys/param.sfo\")"
           ' 2>&1 | tee work/build.log
       - name: Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: B28-diagnostics
+          name: B29-diagnostics
           path: |
             work/*.log
-            work/nerfvita-B28.elf
+            work/nerfvita-B29.elf
             work/flipendo/vita/build/CMakeCache.txt
             work/flipendo/vita/build/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
@@ -83,10 +86,10 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: NerfArena-Vita-B28-experimental
+          name: NerfArena-Vita-B29-experimental
           path: |
-            work/flipendo/vita/build/NerfArena-Vita-B28.vpk
-            work/flipendo/vita/build/NerfArena-Vita-B28.vpk.sha256
+            work/flipendo/vita/build/NerfArena-Vita-B29.vpk
+            work/flipendo/vita/build/NerfArena-Vita-B29.vpk.sha256
             tools/prepare.sh
             tools/adapt.py
           if-no-files-found: error
