@@ -5255,8 +5255,8 @@ replace(p,'    active=ProfileForPhase(phase);',
     '''    active=ProfileForPhase(phase);
     NerfLab04Plan::phase=phase;NerfLab04Probe::Reset();
     NerfLab04Probe::Memory("before_reload");''')
-replace(p,'+" warmup_s="+std::to_string(Warm())+" measure_s="+std::to_string(Seconds()),true);',
-    '+" warmup_s="+std::to_string(Warm())+" measure_s="+std::to_string(PhaseSeconds()),true);')
+replace(p,'" measure_s="+std::to_string(Seconds()),true);',
+    '" measure_s="+std::to_string(PhaseSeconds()),true);')
 replace(p,'std::srand(12345u+unsigned(phase/NerfLab04Plan::Count));','std::srand(12345u);')
 replace(p,'    NerfSessionLog::Write("LAB","travel complete; warmup begins",true);',
     '    NerfLab04Probe::Memory("after_reload");\n    NerfSessionLog::Write("LAB","travel complete; warmup begins",true);')
