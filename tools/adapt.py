@@ -5458,3 +5458,44 @@ replace(test,"assert(NerfLab05Plan::Profiles[0]==0 && NerfLab05Plan::Profiles[4]
     NerfLabSwitch::profile.store(24);assert(NerfLabSwitch::Trial(17)&&NerfLabSwitch::Trial(23));
     NerfLabSwitch::profile.store(16);assert(!NerfLabSwitch::Trial(17));""")
 print("LAB06: 17 bounded phases, B30 controls, seven isolated experiments, combined trial, 0-16 requested bot population sweep with observed population validity.")
+
+# Additional population sweep: exercise all B31 candidates together;
+# compare four-bot combined/control and same-population 8/16 controls.
+p=vita/"NerfLab05Plan.h"
+replace(p,"Count=17","Count=19")
+replace(p,'"LOAD_16_BOTS"','"LOAD_16_BOTS","B30_CONTROL_08_BOTS","B30_CONTROL_16_BOTS"')
+replace(p,"{16,17,18,19,20,21,22,23,16,24,16,16,16,16,16,16,16}",
+    "{16,17,18,19,20,21,22,23,16,24,24,24,24,24,24,24,24,16,16}")
+replace(p,"{4,4,4,4,4,4,4,4,4,4,0,2,4,6,8,12,16}",
+    "{4,4,4,4,4,4,4,4,4,4,0,2,4,6,8,12,16,8,16}")
+replace(p,"MaxSeconds=3000","MaxSeconds=3300")
+replace(test,"NerfLab05Plan::Count==17","NerfLab05Plan::Count==19")
+replace(test,"    for(int i=11;i<17;++i)assert(NerfLab05Plan::Bots[i]>NerfLab05Plan::Bots[i-1]);",
+    """    for(int i=11;i<17;++i){
+        assert(NerfLab05Plan::Bots[i]>NerfLab05Plan::Bots[i-1]);
+        assert(NerfLab05Plan::Profiles[i]==24);
+    }
+    assert(NerfLab05Plan::Profiles[17]==16 && NerfLab05Plan::Bots[17]==8);
+    assert(NerfLab05Plan::Profiles[18]==16 && NerfLab05Plan::Bots[18]==16);""")
+p=vita/"NerfLabRunner.h"
+replace(p,'#include "NerfLab05Metrics.h"','#include "NerfLab05Metrics.h"\n#include "NerfLightCache.h"')
+replace(p,"inline unsigned vboStart=0;","inline unsigned vboStart=0,lightSkipStart=0;\ninline uint64_t fileBytesStart=0,fileUsStart=0;")
+replace(p,"        vboStart=NerfLab05Metrics::vboHits.load(std::memory_order_relaxed);",
+    """        vboStart=NerfLab05Metrics::vboHits.load(std::memory_order_relaxed);
+        lightSkipStart=NerfLightCache::budgetSkips;
+        fileBytesStart=NerfFrameMetrics::ioBytes;fileUsStart=NerfFrameMetrics::ioUs;""")
+replace(p,'            " vbo_hits="+std::to_string(NerfLab05Metrics::vboHits.load(std::memory_order_relaxed)-vboStart),true);',
+    '''            " vbo_hits="+std::to_string(NerfLab05Metrics::vboHits.load(std::memory_order_relaxed)-vboStart)+
+            " light_cache_budget_skips="+std::to_string(NerfLightCache::budgetSkips-lightSkipStart)+
+            " file_read_bytes="+std::to_string(NerfFrameMetrics::ioBytes>=fileBytesStart?NerfFrameMetrics::ioBytes-fileBytesStart:0)+
+            " file_read_us="+std::to_string(NerfFrameMetrics::ioUs>=fileUsStart?NerfFrameMetrics::ioUs-fileUsStart:0),true);''')
+replace(p,"%.3f,%.3f,%llu,%.3f,%u,%u,%d\\n\",",
+    "%.3f,%.3f,%llu,%.3f,%u,%u,%d,%d,%u,%u,%u,%d,%d\\n\",")
+replace(p,"motion.recoveries,motion.fire,int(motionValid));",
+    "motion.recoveries,motion.fire,int(motionValid),RequestedBots(),botSamples?botMin:0,botMax,botSamples,int(populationValid),int(motionValid && populationValid));")
+replace(p,"recoveries,fire_commands,motion_valid\\n\";",
+    "recoveries,fire_commands,motion_valid,requested_bots,bot_min,bot_max,bot_samples,population_valid,eligible\\n\";")
+replace(p,"std::count(row.begin(),row.end(),',')!=26","std::count(row.begin(),row.end(),',')!=32")
+# New experimental cache is not allowed to replace live game paths.
+# Four-bot control returns to the original B30 thresholds.
+print("LAB06 final: 19 phases, 38 measured minutes, population eligibility in CSV, combined scaling 0-16, 8/16 B30 controls, 55-minute frame-boundary cap.")
