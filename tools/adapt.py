@@ -5344,11 +5344,11 @@ replace(rd,"p.count<(NerfLabSwitch::profile.load(std::memory_order_relaxed)==16?
 # successful VBO first, then check every other slot in original order.
 replace(rd,"static unsigned nerfVboNext=0,nerfVboGoodDraws=0;",
     "static unsigned nerfVboNext=0,nerfVboGoodDraws=0,nerfVboLastHit=0;")
-replace(rd,"    for(auto& e:nerfVbo){\n        if(e.data.size()!=size_t(p.count)",
+replace(rd,"    for(auto& e:nerfVbo){\n        if(e.fingerprint!=fingerprint || e.data.size()!=size_t(p.count)",
     '''    for(unsigned i=0;i<8;++i){
         const unsigned slot=NerfLabSwitch::Trial(20)?(i==0?nerfVboLastHit:(i<=nerfVboLastHit?i-1:i)):i;
         auto& e=nerfVbo[slot];
-        if(e.data.size()!=size_t(p.count)''')
+        if(e.fingerprint!=fingerprint || e.data.size()!=size_t(p.count)''')
 replace(rd,"        if(e.vbo)NerfLab05Metrics::vboHits.fetch_add(1,std::memory_order_relaxed);",
     "        if(e.vbo){nerfVboLastHit=slot;NerfLab05Metrics::vboHits.fetch_add(1,std::memory_order_relaxed);}")
 # Navigation: retain original exact graph/seed checks; widen numeric
