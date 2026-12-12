@@ -5043,3 +5043,265 @@ replace(test,"    return 0;\n}",'''    assert(std::abs(NerfPilotMath::Wrap(6.283
     return 0;
 }''')
 print("LAB03: motion quality in CSV, separate pilot time, replan and recovery safeguards, deterministic steering math test.")
+
+
+# LAB04: isolate degradation, with a fresh-process control and an
+# uninterrupted endurance control. Keep B28 algorithms unchanged.
+replace(cmake,'"01.02"','"01.03"')
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-LAB03.cfg","render-LAB04.cfg"))
+p=vita/"NerfSessionLog.h"
+s=p.read_text().replace("LAB03-MovingPlayer","LAB04-Isolation").replace("nerf-lab03","nerf-lab04")
+# Append across controlled process restarts; session headers distinguish
+# each process. LAB03 remains untouched.
+a=s.index("    bool rotated=true;")
+b=s.index("    const std::time_t now=",a)
+s=s[:a]+"    bool rotated=true; // LAB04 preserves every process in one log\n"+s[b:]
+p.write_text(s)
+main.write_text(main.read_text().replace("Performance LAB03: main started","Performance LAB04: main started")
+    .replace("nerf-lab03.log","nerf-lab04.log").replace("LAB03 profile:","LAB04 profile:"))
+cfg.write_text(cfg.read_text().replace("lab_seconds=240","lab_seconds=300").replace("lab_rounds=2","lab_rounds=1")+
+    "lab04_endurance_seconds=2100\nlab04_hud_sample=120\nlab04_vm_sample=16\n")
+(vita/"NerfLab04Plan.h").write_text(r'''#pragma once
+namespace NerfLab04Plan {
+inline constexpr int Count=11;
+inline constexpr const char* Names[Count]={
+    "RELOAD_BASE_01","RELOAD_BASE_02","RELOAD_BASE_03","RELOAD_BASE_04",
+    "RELOAD_BASE_05","RELOAD_BASE_06","RELOAD_BASE_07",
+    "FRESH_BASE_A","FRESH_VM_PROFILE","FRESH_BASE_B","CONTINUOUS_ENDURANCE"
+};
+inline constexpr bool RestartBefore(int n){return n>=7 && n<Count;}
+inline constexpr bool ProfileVM(int n){return n==8;}
+inline constexpr bool Endurance(int n){return n==10;}
+inline bool restartRequested=false;
+inline int phase=-1;
+}
+''')
+# Bounded sampled timing, no retained UObject references and no script
+# or rendering behavior changes. Inclusive/exclusive times separated.
+(vita/"NerfLab04Probe.h").write_text(r'''#pragma once
+#include "NerfLab04Plan.h"
+#include "NerfSessionLog.h"
+#include "VitaConfig.h"
+#include <psp2/kernel/processmgr.h>
+#include <psp2/power.h>
+#include <malloc.h>
+#include <algorithm>
+#include <array>
+#include <string>
+#include <cstdint>
+namespace NerfLab04Probe {
+inline uint64_t Now(){return sceKernelGetProcessTimeWide();}
+inline bool vmSample=false,hudSample=false,inHud=false;
+inline unsigned frame=0,vmFrames=0,hudFrames=0;
+inline uint64_t lastReport=0;
+struct Entry{
+    std::string key,example;
+    uint64_t calls=0,chars=0,inclusive=0,exclusive=0;
+};
+inline std::array<Entry,512> vm{};
+inline std::array<Entry,128> hud{};
+inline uint64_t vmOverflow=0,hudOverflow=0;
+template<size_t N> Entry* Find(std::array<Entry,N>& a,const std::string& key,uint64_t& overflow){
+    size_t index=std::hash<std::string>{}(key)%N;
+    for(size_t i=0;i<N;++i){
+        auto& e=a[(index+i)%N];
+        if(e.key==key)return &e;
+        if(e.key.empty()){e.key=key;return &e;}
+    }
+    ++overflow;return nullptr;
+}
+struct Scope;
+inline thread_local Scope* top=nullptr;
+struct Scope{
+    Scope* parent=nullptr;
+    bool on=false,timed=false;
+    uint64_t start=0,child=0;
+    std::string label;
+    template<class Name> explicit Scope(Name name){
+        timed=vmSample;on=timed||(hudSample&&inHud);
+        if(!on)return;
+        parent=top;top=this;label=name();
+        if(timed)start=Now();
+    }
+    ~Scope(){
+        if(!on)return;
+        if(timed){
+            const auto elapsed=Now()-start;
+            if(parent&&parent->timed)parent->child+=elapsed;
+            if(auto* e=Find(vm,label,vmOverflow)){
+                ++e->calls;e->inclusive+=elapsed;
+                e->exclusive+=elapsed>=child?elapsed-child:0;
+            }
+        }
+        top=parent;
+    }
+};
+struct HudScope{
+    bool previous=inHud;
+    HudScope(){inHud=true;}
+    ~HudScope(){inHud=previous;}
+};
+inline std::string Clean(std::string s){
+    if(s.size()>80)s.resize(80);
+    for(char& c:s)if((unsigned char)c<32 || (unsigned char)c>126)c=' ';
+    return s;
+}
+inline void Text(const std::string& text,const char* kind){
+    if(!hudSample||!inHud)return;
+    std::string key=kind;
+    auto* p=top;
+    for(int i=0;i<4&&p;++i,p=p->parent)key+=" <- "+p->label;
+    if(auto* e=Find(hud,key,hudOverflow)){
+        ++e->calls;e->chars+=text.size();
+        if(e->example.empty())e->example=Clean(text);
+    }
+}
+inline void Memory(const char* stage){
+    const auto m=mallinfo();
+    NerfSessionLog::Write("LAB04_MEMORY","phase="+std::to_string(NerfLab04Plan::phase+1)+
+        " stage="+stage+" heap_used="+std::to_string(m.uordblks)+
+        " heap_arena="+std::to_string(m.arena)+" heap_free="+std::to_string(m.fordblks)+
+        " cpu_mhz="+std::to_string(scePowerGetArmClockFrequency())+
+        " gpu_mhz="+std::to_string(scePowerGetGpuClockFrequency())+
+        " bus_mhz="+std::to_string(scePowerGetBusClockFrequency())+
+        " battery_temp_raw="+std::to_string(scePowerGetBatteryTemp()),true);
+}
+template<size_t N> void Dump(std::array<Entry,N>& a,bool isVM){
+    std::array<Entry*,N> order{};size_t n=0;
+    for(auto& e:a)if(!e.key.empty())order[n++]=&e;
+    std::sort(order.begin(),order.begin()+n,[&](const Entry* x,const Entry* y){
+        return isVM?x->exclusive>y->exclusive:x->chars>y->chars;
+    });
+    for(size_t i=0;i<std::min<size_t>(n,16);++i){
+        auto& e=*order[i];
+        NerfSessionLog::Write(isVM?"LAB04_VM":"LAB04_HUD",
+            "phase="+std::to_string(NerfLab04Plan::phase+1)+" rank="+std::to_string(i+1)+
+            " calls="+std::to_string(e.calls)+" chars="+std::to_string(e.chars)+
+            " inclusive_us="+std::to_string(e.inclusive)+" exclusive_us="+std::to_string(e.exclusive)+
+            " source="+e.key+" example="+e.example);
+    }
+}
+inline void Flush(const char* stage){
+    if(vmFrames||hudFrames){
+        NerfSessionLog::Write("LAB04_PROBE","phase="+std::to_string(NerfLab04Plan::phase+1)+
+            " stage="+stage+" vm_frames="+std::to_string(vmFrames)+
+            " hud_frames="+std::to_string(hudFrames)+" vm_overflow="+std::to_string(vmOverflow)+
+            " hud_overflow="+std::to_string(hudOverflow),true);
+        Dump(vm,true);Dump(hud,false);
+    }
+    for(auto& e:vm)e=Entry{};
+    for(auto& e:hud)e=Entry{};
+    vmFrames=hudFrames=0;vmOverflow=hudOverflow=0;
+    Memory(stage);
+}
+inline void Begin(bool measuring){
+    vmSample=hudSample=false;
+    if(!measuring)return;
+    static const int hs=std::clamp(VitaConfigInt("lab04_hud_sample",120),30,600);
+    static const int vs=std::clamp(VitaConfigInt("lab04_vm_sample",16),4,120);
+    ++frame;
+    vmSample=NerfLab04Plan::ProfileVM(NerfLab04Plan::phase)&&frame%vs==0;
+    hudSample=frame%hs==0;
+    vmFrames+=vmSample;hudFrames+=hudSample;
+    const auto now=Now();
+    if(!lastReport)lastReport=now;
+    if(now-lastReport>=30000000){Flush("30s");lastReport=now;}
+}
+inline void Reset(){
+    vmSample=hudSample=false;frame=0;lastReport=0;
+    for(auto& e:vm)e=Entry{};
+    for(auto& e:hud)e=Entry{};
+    vmFrames=hudFrames=0;vmOverflow=hudOverflow=0;
+}
+}
+''')
+# Instrument actual VM call dispatch only on sampled frames. The class
+# and function are resolved lazily, never outside the active sample.
+replace(framevm,'#include "Precomp.h"','#include "Precomp.h"\n#include "NerfLab04Probe.h"')
+replace(framevm,"    "+ "TraceCall(func, instance, args);" if False else "\tTraceCall(func, instance, args);",
+    '''    NerfLab04Probe::Scope lab04Scope([&](){
+        return UObject::GetUClassFullName(instance).ToString()+"."+func->Name.ToString();
+    });
+\tTraceCall(func, instance, args);''')
+replace(canvasfile,'#include "NerfHudMetrics.h"','#include "NerfHudMetrics.h"\n#include "NerfLab04Probe.h"')
+replace(canvasfile,"\tif (!noDraw) ++NerfHudMetrics::textCalls;",
+    '\tif (!noDraw) { ++NerfHudMetrics::textCalls; NerfLab04Probe::Text(text,"DrawText"); }')
+s=canvasfile.read_text()
+a=s.index("void RenderSubsystem::DrawTextClipped(")
+b=s.index("{",a)
+s=s[:b+1]+'\n    NerfLab04Probe::Text(text,"DrawTextClipped");'+s[b+1:]
+canvasfile.write_text(s)
+replace(render,'#include "NerfFrameMetrics.h"','#include "NerfFrameMetrics.h"\n#include "NerfLab04Probe.h"')
+replace(render,"{ NerfHudWarm::Scope warm; NerfFrameMetrics::Scope perf(NerfFrameMetrics::postRender); VITA_TIMER(Hud); PostRender(); }",
+    "{ NerfLab04Probe::HudScope lab04; NerfHudWarm::Scope warm; NerfFrameMetrics::Scope perf(NerfFrameMetrics::postRender); VITA_TIMER(Hud); PostRender(); }")
+# Retain existing CSV structure and durable resume, but new plan and
+# new names. All profiles use the baseline optimization settings.
+p=vita/"NerfLabRunner.h"
+s=p.read_text().replace("lab03-results","lab04-results").replace("lab03-plan.txt","lab04-plan.txt").replace("LAB03-PLAN-2","LAB04-PLAN-1")
+s=s.replace("NerfLabSwitch::Count","NerfLab04Plan::Count").replace("NerfLabSwitch::Names","NerfLab04Plan::Names")
+s=s.replace("NerfLabSwitch::profile.store(active,std::memory_order_relaxed);","NerfLabSwitch::profile.store(0,std::memory_order_relaxed);")
+p.write_text(s)
+replace(p,'#include "NerfLabSwitch.h"','#include "NerfLabSwitch.h"\n#include "NerfLab04Plan.h"\n#include "NerfLab04Probe.h"')
+replace(p,'inline int Rounds(){static const int n=std::clamp(VitaConfigInt("lab_rounds",2),1,4);return n;}',
+    'inline int Rounds(){return 1;}')
+replace(p,'inline int Seconds(){static const int n=std::clamp(VitaConfigInt("lab_seconds",240),30,1800);return n;}',
+    '''inline int Seconds(){static const int n=std::clamp(VitaConfigInt("lab_seconds",300),30,1800);return n;}
+inline int EnduranceSeconds(){static const int n=std::clamp(VitaConfigInt("lab04_endurance_seconds",2100),60,3600);return n;}
+inline int PhaseSeconds(){return NerfLab04Plan::Endurance(phase)?EnduranceSeconds():Seconds();}''')
+replace(p,'std::to_string(NerfLab04Plan::Count)+"\\n";',
+    'std::to_string(NerfLab04Plan::Count)+" "+std::to_string(EnduranceSeconds())+"\\n";')
+replace(p,'    active=ProfileForPhase(phase);',
+    '''    active=ProfileForPhase(phase);
+    NerfLab04Plan::phase=phase;NerfLab04Probe::Reset();
+    NerfLab04Probe::Memory("before_reload");''')
+replace(p,'+" warmup_s="+std::to_string(Warm())+" measure_s="+std::to_string(Seconds()),true);',
+    '+" warmup_s="+std::to_string(Warm())+" measure_s="+std::to_string(PhaseSeconds()),true);')
+replace(p,'std::srand(12345u+unsigned(phase/NerfLab04Plan::Count));','std::srand(12345u);')
+replace(p,'    NerfSessionLog::Write("LAB","travel complete; warmup begins",true);',
+    '    NerfLab04Probe::Memory("after_reload");\n    NerfSessionLog::Write("LAB","travel complete; warmup begins",true);')
+replace(p,'    if(stats.us>=uint64_t(Seconds())*1000000){',
+    '    if(stats.us>=uint64_t(PhaseSeconds())*1000000){')
+replace(p,'        if(!Report(true)){done=true;return false;}++phase;return Start(reload);',
+    '''        NerfLab04Probe::Flush("phase_end");
+        if(!Report(true)){done=true;return false;}
+        ++phase;
+        if(NerfLab04Plan::RestartBefore(phase)){
+            NerfLab04Plan::restartRequested=true;done=true;
+            NerfSessionLog::Write("LAB04","RESTART next_phase="+std::to_string(phase+1),true);
+            return false;
+        }
+        return Start(reload);''')
+replace(p,'        measuring=true;last=now;checkpoint=now;',
+    '        measuring=true;last=now;checkpoint=now;NerfLab04Probe::Memory("warmup_done");')
+p=vita/"NerfLabPilot.h"
+p.write_text(p.read_text().replace("NerfLabSwitch::Names","NerfLab04Plan::Names").replace("rng=12345u+unsigned(n/NerfLabSwitch::Count);","rng=12345u;"))
+# Run sampled probes for the next frame. Set false before changing map,
+# so map loading never contaminates the function attribution.
+replace(loop,'        NerfLab::MotionReport=NerfLabPilot::Report;',
+    '        NerfLab04Probe::vmSample=NerfLab04Probe::hudSample=false;\n        NerfLab::MotionReport=NerfLabPilot::Report;')
+replace(loop,'        NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs);',
+    '        NerfLab04Probe::Begin(NerfLab::measuring);\n        NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs);')
+# Process replacement is attempted only after a durable completed row,
+# normal engine shutdown and log flush. If unsupported, the app exits
+# with the next phase safely resumable by reopening from LiveArea.
+replace(main,'#include "NerfSessionLog.h"','#include "NerfSessionLog.h"\n#include "NerfLab04Plan.h"\n#include <psp2/appmgr.h>')
+replace(main,'sceKernelExitProcess(status);',
+    '''if(NerfLab04Plan::restartRequested && status==0){
+        NerfSessionLog::Write("LAB04","relaunch app0:eboot.bin",true);
+        VitaLogWriter::Flush();
+        const int result=sceAppMgrLoadExec("app0:eboot.bin",nullptr,nullptr);
+        NerfSessionLog::Write("LAB04","relaunch returned="+std::to_string(result)+"; reopen from LiveArea to resume",true);
+        VitaLogWriter::Flush();
+    }
+    sceKernelExitProcess(status);''')
+replace(test,'#include "NerfPilotMath.h"','#include "NerfPilotMath.h"\n#include "NerfLab04Plan.h"')
+replace(test,"    return 0;\n}",'''    assert(NerfLab04Plan::Count==11);
+    for(int i=0;i<11;++i){
+        assert(NerfLab04Plan::RestartBefore(i)==(i>=7));
+        assert(NerfLab04Plan::ProfileVM(i)==(i==8));
+        assert(NerfLab04Plan::Endurance(i)==(i==10));
+    }
+    return 0;
+}''')
+print("LAB04: 7 same-process reloads, 3 fresh-process controls and 35-minute uninterrupted endurance; sampled VM/HUD attribution and memory/clock telemetry.")
