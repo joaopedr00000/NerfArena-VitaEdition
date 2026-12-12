@@ -7,7 +7,7 @@ Independent NERFLAB01 installation (01.05), uses existing private game assets. N
 1. B30 control at four bots.
 2. Navigation: 8 vs 4 entries for exact graph/seed numeric route cache; skip optional admission/copy after 8 ms. No stale routes, no hard pathfinding deadline or throttle.
 3. Light: skip optional exact light-effect cache stores after 3 ms accumulated pure-effect time per frame; never defer lighting or return stale lightmaps. This does not hard-cap all lightmap generation.
-4. Asset: learned HUD prewarm during map load, up to 24 MiB export bytes and 2 seconds between exports, skip oversized entries; not an asynchronous engine object loader.
+4. Asset: learned HUD prewarm during map load, up to 32 MiB export bytes (B30 baseline 24 MiB) and 2 seconds between exports, skip oversized entries; not an asynchronous engine object loader.
 5. Overlays: most-recent-first exact VBO lookup for programmable geometry, all rendering and callbacks preserved; not a full overlay cache.
 6. Script: enlarge exact VM function front cache from 256 to 1024, existing invalidation, no AI or bytecode changes.
 7. Workload: lower thresholds for already-safe light effects/accumulation and numeric route worker, GPU unchanged. Not a new general work-stealing scheduler.
