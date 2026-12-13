@@ -37,7 +37,7 @@ A preparação aplica `tools/vita_runtime.patch` sobre a engine e o port já ada
 | `hud_block_reads=1` | Evitar que leituras pequenas da interface acionem uma leitura integral de pacote acima de 128 KiB. Uma leitura grande solicitada diretamente pelo jogo ainda pode bloquear. |
 | `inventory_worker_min_edges=768` | Permitir a execução em outra thread de buscas médias com o grafo já preparado. Restaurar 2048 para comparação. Na sessão B39 inteira, houve 479 construções, 306 acertos de cache e 173 buscas abaixo do limite anterior. |
 
-O índice de rotas usa posições de 16 bits e conserva a ordem original da lista. O armazenamento reutilizado contém apenas dados numéricos. A busca por colisão separa o espaço da thread principal do espaço da única varredura de mundo assíncrona. A pilha de travessia pode crescer além de 64 entradas. Também foram retiradas inicializações locais de configuração da thread GL.
+O índice de rotas usa posições de 16 bits e conserva a ordem original da lista. O armazenamento reutilizado contém apenas dados numéricos. A busca por colisão separa o espaço da thread principal do espaço da única varredura de mundo assíncrona. A pilha de travessia pode crescer além de 64 entradas. Também foram retiradas inicializações locais de configuração da thread GL. Na biblioteca de interface, o índice de ordem dos estilos e a chave de ordenação usam 64 bits para que o deslocamento de 32 bits seja válido no processador do Vita.
 
 ## Como validar
 

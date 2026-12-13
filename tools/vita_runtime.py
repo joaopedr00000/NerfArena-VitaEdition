@@ -8,6 +8,13 @@ from cortex_a9 import edit
 
 def main(root):
     vita = root / "vita"
+    # size_t is 32 bits on Vita. Both the left operand of the shift and
+    # the stored selector key must retain the high declaration-order bits.
+    ui = root / "src/engine/SurrealWidgets/src/core"
+    header = ui / "theme_stylesheet_document.h"
+    edit(header, "#include <string>", "#include <cstdint>\n#include <string>")
+    edit(header, "size_t specificity = 0;", "std::uint64_t specificity = 0;")
+    edit(ui / "theme_stylesheet_document.cpp", "size_t a = 0;", "std::uint64_t a = 0;")
     shutil.copyfile(Path(__file__).with_name("mesh_stream.h"), vita / "mesh_stream.h")
     shutil.copyfile(Path(__file__).with_name("route_index.h"), vita / "route_index.h")
     edit(vita / "render.cfg", "inventory_worker_min_edges=2048", "inventory_worker_min_edges=768")

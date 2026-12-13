@@ -13,6 +13,10 @@ done
 sed -e '/^#include "NerfCacheBudget.h"/d' -e '/^#include "NerfSessionLog.h"/d' "$vita/NerfLightCache.h" > work/NerfLightCache.h
 g++ "${flags[@]}" -Iwork tools/test_light_cache.cpp -o work/test_light_cache
 work/test_light_cache
+widgets=work/flipendo/src/engine/SurrealWidgets
+g++ -std=c++20 -O2 -Werror=shift-count-overflow -I"$widgets/include" -I"$widgets/src/core" \
+    tools/test_theme.cpp "$widgets"/src/core/theme_stylesheet_{document,tokenizer}.cpp -o work/test_theme
+work/test_theme
 # Compare the generated BSP kernels on a small, deterministic host model.
 engine=work/flipendo/src/engine/SurrealEngine
 g++ -std=c++20 -O2 -Itools/host -I"$engine" -I"$vita" tools/test_bsp.cpp \
