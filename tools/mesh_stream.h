@@ -6,6 +6,7 @@
 #ifdef __vita__
 #include "VitaJobs.h"
 #include "VitaConfig.h"
+#include "mesh_work_stats.h"
 #endif
 
 namespace NerfStream {
@@ -80,14 +81,28 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
     static const unsigned threshold=unsigned(std::clamp(VitaConfigInt("mesh_stream_worker_min",384),128,2000));
     // Alloc reserves ordinary malloc-backed recording-arena memory. Submit
     // happens later on the engine thread. Join is mandatory before End.
-    if(parallel && count>=threshold && VitaJobs::Mode()>=2 &&
+    const bool large=count>=threshold;
+    const auto began=large?sceKernelGetProcessTimeWide():0;
+    if(parallel && large && VitaJobs::Mode()>=2 &&
        !VitaJobs::asyncActive && !VitaJobs::AnyLane()) {
+        const unsigned workersBefore=VitaJobs::executed[1].load()+VitaJobs::executed[2].load();
         struct Job { decltype(fill)* fn; } job{&fill};
         VitaJobs::Run([](void* ctx,int part){(*static_cast<Job*>(ctx)->fn)(part);},&job,3);
+        ++NerfMeshWork::stats.parallelBatches;
+        NerfMeshWork::stats.parallelTris+=count;
+        NerfMeshWork::stats.parallelUs+=sceKernelGetProcessTimeWide()-began;
+        NerfMeshWork::stats.workerJobs+=VitaJobs::executed[1].load()+VitaJobs::executed[2].load()-workersBefore;
     } else
 #endif
     {
         fill(0);fill(1);fill(2);
+#ifdef __vita__
+        if(large) {
+            ++NerfMeshWork::stats.serialBatches;
+            NerfMeshWork::stats.serialTris+=count;
+            NerfMeshWork::stats.serialUs+=sceKernelGetProcessTimeWide()-began;
+        }
+#endif
     }
     device->NerfGpuEnd();
     return count;

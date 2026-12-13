@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <thread>
 struct Face { unsigned Indices[3]{2,0,1}; int material=7; };
 struct Vertex { float a[3], b[3], c[3], d[3], uv[2]; };
 struct Point { float x,y,z; };
@@ -75,10 +76,12 @@ int main(){
         for(std::size_t i=0;i<input.size();++i) input[i]={i%3,float(i%257),float(i%113)};
         std::vector<Vertex> serial(input.size()), split(input.size());
         NerfStream::Fill(serial.data(),input.data(),m,0,input.size(),0,3,.534f,1.012f,.003f,.034f);
-        for(unsigned part: {2u,0u,1u}) {
+        auto work=[&](unsigned part) {
             auto range=NerfStream::Partition(input.size(),part);
             NerfStream::Fill(split.data(),input.data(),m,range.first,range.end,0,3,.534f,1.012f,.003f,.034f);
-        }
+        };
+        std::thread a(work,0),b(work,1);
+        work(2);a.join();b.join();
         assert(!std::memcmp(serial.data(),split.data(),serial.size()*sizeof(Vertex)));
     }
     std::puts("Mesh stream single index pass, byte-equivalent partitions, run limits and fallback paths passed");
