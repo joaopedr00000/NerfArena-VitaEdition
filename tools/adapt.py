@@ -4631,3 +4631,83 @@ replace(test,"    return 0;\n}",r'''    NerfNativeLane::Slot route,world;
     return 0;
 }''')
 print("Native runtime: independent single-task route/world lanes on existing workers, exact fallback, per-lane metrics. Source study only.")
+
+
+# Prepare walking reachability for an immutable-snapshot architecture.
+# The original dry-run temporarily mutates the pawn's Location. Introduce
+# an explicit-origin query without changing the existing TryMove path.
+# Disabled by default pending physical parity tests; not yet thread-safe
+# because actor filtering and the collision index remain engine-owned.
+actorh=engine/"SurrealEngine/Packages/Engine/Actors/UActor.h"
+actorphys=engine/"SurrealEngine/Packages/Engine/Actors/UActor_Phys.cpp"
+pawnh=engine/"SurrealEngine/Packages/Engine/Actors/Pawn/UPawn.h"
+replace(actorh,"\tCollisionHit TryMove(const vec3& delta, bool dryRun = false, bool isOwnBaseBlocking = true);",
+    "\tCollisionHit TryMove(const vec3& delta, bool dryRun = false, bool isOwnBaseBlocking = true);\n"
+    "\tCollisionHit TryMoveDryRunFrom(const vec3& origin,const vec3& delta,bool isOwnBaseBlocking=true);")
+src=actorphys.read_text()
+sig="CollisionHit UActor::TryMove(const vec3& delta, bool dryRun, bool isOwnBaseBlocking)"
+assert src.count(sig)==1
+start=src.index(sig)
+end=src.index("\n\tif (dryRun)\n\t\treturn blockingHit;",start)
+dry=src[start:end].replace(sig,"CollisionHit UActor::TryMoveDryRunFrom(const vec3& origin,const vec3& delta,bool isOwnBaseBlocking)")
+old="Trace(Location(), Location() + delta,"
+assert dry.count(old)==1
+dry=dry.replace(old,"Trace(origin, origin + delta,")
+assert "CallEvent(" not in dry and "RemoveFromCollision(" not in dry and "Location() +=" not in dry
+actorphys.write_text(src[:start]+dry+"\n\treturn blockingHit;\n}\n\n"+src[start:])
+replace(pawnh,"\tbool ReachableWalking(UActor* anActor);",
+    "\tbool ReachableWalking(UActor* anActor);\n\tbool ReachableWalkingImpl(UActor* anActor,bool localOrigin);")
+replace(walking,'#include "NerfNavDetail.h"','#include "NerfNavDetail.h"\n#include "NerfSessionLog.h"\n#include "VitaConfig.h"')
+replace(walking,"bool UPawn::ReachableWalking(UActor* anActor)\n{",
+    r'''bool UPawn::ReachableWalking(UActor* anActor)
+{
+    // Mode 0 is original. Mode 1 uses local position, mode 2 compares
+    // both on the main thread and always returns the original answer.
+    static const int mode=VitaConfigInt("native_walk_origin",0);
+    if(mode==1)return ReachableWalkingImpl(anActor,true);
+    if(mode!=2)return ReachableWalkingImpl(anActor,false);
+    const bool candidate=ReachableWalkingImpl(anActor,true);
+    const bool original=ReachableWalkingImpl(anActor,false);
+    static unsigned checked=0,different=0;
+    ++checked;if(candidate!=original)++different;
+    if(candidate!=original || (checked&255u)==1)
+        NerfSessionLog::Write("NATIVE_WALK","checked="+std::to_string(checked)+
+            " different="+std::to_string(different));
+    return original;
+}
+bool UPawn::ReachableWalkingImpl(UActor* anActor,bool localOrigin)
+{''')
+replace(walking,"\tvec3 oldLocation = Location();\n\tbool reached = false;",
+    '''    const vec3 oldLocation=Location();
+    vec3 localLocation=oldLocation;
+    vec3& simulatedLocation=localOrigin?localLocation:Location();
+    // Restore even on an exception in the legacy dry-run.
+    struct Restore {vec3& position;vec3 old;~Restore(){position=old;}} restore{simulatedLocation,oldLocation};
+    auto dryMove=[&](const vec3& delta){
+        return localOrigin?TryMoveDryRunFrom(simulatedLocation,delta):TryMove(delta,true);
+    };
+    bool reached = false;''')
+src=walking.read_text()
+start=src.index("    bool reached = false;",src.index("bool UPawn::ReachableWalkingImpl"))
+end=src.index("\tLocation() = oldLocation;",start)
+body=src[start:end]
+# Preserve target actor Location() reads, arithmetic order, and all
+# collision flags; only replace the simulated pawn position.
+body=re.sub(r"(?<!->)\bLocation\(\)","simulatedLocation",body)
+body,n=re.subn(r"TryMove\((stepUpDelta|moveDelta|alignedDelta|delta), true\)",r"dryMove(\1)",body)
+assert n==5
+assert "TryMove(" not in body
+walking.write_text(src[:start]+body+src[end:].replace("\tLocation() = oldLocation;\n","",1))
+cfg.write_text(cfg.read_text()+"native_walk_origin=0\n")
+# Count true simultaneous claimed-state samples, not inferred overlap
+# based on dispatched tasks. Counters still do not prove CPU percentage.
+replace(jobs,"inline unsigned laneSubmitted[Workers]{},laneWaitUs[Workers]{};",
+    "inline unsigned laneSubmitted[Workers]{},laneWaitUs[Workers]{};\n    inline std::atomic<unsigned> laneOverlapStarts{0};")
+replace(jobs,"        auto& s=lanes[lane];\n        s.ExecuteClaimed();",
+    """        auto& s=lanes[lane];
+        if(worker && lanes[1-unsigned(lane)].state.load(std::memory_order_acquire)==NerfNativeLane::Running)
+            laneOverlapStarts.fetch_add(1,std::memory_order_relaxed);
+        s.ExecuteClaimed();""")
+replace(rd,'            LogMessage(native);',
+    '            native+=" overlap_claims="+std::to_string(VitaJobs::laneOverlapStarts.exchange(0));\n            LogMessage(native);')
+print("Native walking origin experiment: original default, local-position candidate and non-adopting parity mode. No worker actor access.")
