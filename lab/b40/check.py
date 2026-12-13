@@ -64,6 +64,9 @@ def main():
     cost = report["render_cost"]
     assert cost["complete"] and cost["frames"] == 1800
     assert cost["mean_ms_per_frame"]["hud"] == 3
+    assert cost["detail_ms_per_frame"] == dict(pre=0.5, overlays=1.2, post=1.3, canvas_actor=0.8)
+    for key, count in dict(cpu_groups=8, cpu_tris=62, name_hits=12, texels_skipped=2048).items():
+        assert cost["totals"][key] == count * 1800
     assert cost["mean_ms_per_frame"]["visibility"] == 1.2
     assert cost["totals"]["hud_whole_skipped"] == 1
     assert cost["totals"]["stream_tris"] == 1800 * 1827

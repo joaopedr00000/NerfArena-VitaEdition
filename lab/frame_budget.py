@@ -24,11 +24,18 @@ RENDER = re.compile(r"\[RENDER_COST\]" + "".join(
     rf"\s+{field}=(?P<{field}>[0-9]{{1,20}})" for field in RENDER_FIELDS) + r"(?=\s|$)")
 
 
+DETAIL_STAGES = ("pre", "overlays", "post", "canvas_actor")
+DETAIL_COUNTS = ("cpu_groups", "cpu_tris", "name_hits", "texels_skipped")
+DETAIL_FIELDS = (*(s + "_us" for s in DETAIL_STAGES), *DETAIL_COUNTS)
+DETAIL = re.compile("".join(
+    rf"\s+{field}=(?P<{field}>[0-9]{{1,20}})" for field in DETAIL_FIELDS) + r"(?=\s|$)")
+
+
 def summarize_render(rows, expected):
     if not rows:
         return None
     n = 120 * len(rows)
-    return {
+    summary = {
         "frames": n,
         "complete": len(rows) == expected,
         "mean_ms_per_frame": {
@@ -37,6 +44,14 @@ def summarize_render(rows, expected):
         },
         "totals": {key: sum(row[key] for row in rows) for key in RENDER_COUNTS},
     }
+
+    if all("pre_us" in row for row in rows):
+        # canvas_actor is a nested timer, not a fourth HUD pass.
+        summary["detail_ms_per_frame"] = {
+            s: sum(row[s + "_us"] for row in rows) / (1000 * n) for s in DETAIL_STAGES
+        }
+        summary["totals"].update({k: sum(row[k] for row in rows) for k in DETAIL_COUNTS})
+    return summary
 
 
 def read_budget(line):
@@ -114,6 +129,12 @@ def analyze(text, level="PM-Amateur", fps=30):
                     row = {k: int(v) for k, v in match.groupdict().items()}
                     if (row["frame"] == pending["frame"] and row["n"] == 120 and
                             row["work_over_16667"] <= pending["over_16667"]):
+                        detail = DETAIL.match(line, match.end())
+                        if detail:
+                            values = {k: int(v) for k, v in detail.groupdict().items()}
+                            if (values["pre_us"] + values["overlays_us"] + values["post_us"]
+                                    == row["hud_us"] and values["cpu_groups"] <= values["cpu_tris"]):
+                                row.update(values)
                         render.append(row)
                 pending = None
                 continue

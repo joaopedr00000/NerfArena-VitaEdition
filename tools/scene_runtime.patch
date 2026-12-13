@@ -1,0 +1,927 @@
+diff --git a/src/engine/SurrealEngine/Light/LightmapBuilder.cpp b/src/engine/SurrealEngine/Light/LightmapBuilder.cpp
+index 2cc09ed..2640463 100644
+--- a/src/engine/SurrealEngine/Light/LightmapBuilder.cpp
++++ b/src/engine/SurrealEngine/Light/LightmapBuilder.cpp
+@@ -13,6 +13,7 @@
+ #include <cstring>
+ #include "VitaConfig.h"
+ #include "VitaJobs.h"
++#include "NerfFrameMetrics.h"
+ #if defined(__ARM_NEON) || defined(__ARM_NEON__)
+ #include <arm_neon.h>
+ #endif
+@@ -23,6 +24,7 @@
+ 
+ void LightmapBuilder::Setup(UModel* model, const Coords& mapCoords, int lightMap)
+ {
++    boundsReady = false;
+     borrowedPoints = nullptr;
+ 	const LightMapIndex& lmindex = model->LightMap[lightMap];
+ 
+@@ -53,7 +55,8 @@ void LightmapBuilder::VitaSetupKept(UModel* model, const Coords& mapCoords, int
+ 	normal = normalize(mapCoords.ZAxis);
+ 	base = mapCoords.Origin;
+ 	size_t size = (size_t)width * height;
+-	borrowedPoints = keptPoints.data();
++	boundsReady = false;
++    borrowedPoints = keptPoints.data();
+     if (lightcolors.size() < size)
+ 		lightcolors.resize(size);
+ 	if (illuminationmap.size() < size)
+@@ -92,6 +95,24 @@ void LightmapBuilder::SaveStaticLight(Array<vec3>& staticLightColors)
+ 	std::memcpy(staticLightColors.data(), lightcolors.data(), width * height * sizeof(vec3));
+ }
+ 
++NerfScene::Span LightmapBuilder::ActiveSpan(UActor* light)
++{
++    const int n = width*height;
++    static const bool on = VitaConfigInt("light_span",1)!=0;
++    if (!on || n<1024 || engine->LaunchInfo.IsKnowWonder()) return {0,n};
++    const auto effect=light->LightEffect();
++    if (effect!=LE_None && effect!=LE_Warp && effect!=LE_CloudCast && effect!=LE_NonIncidence)
++        return {0,n};
++    if (!boundsReady) {
++        boundsReady=true;
++        try { bounds.build(WorldLocations(),n); }
++        catch (...) { bounds.usable=false; }
++    }
++    const auto span=bounds.range(light->Location(),light->WorldLightRadius(),n);
++    NerfFrameMetrics::texelsSkipped+=unsigned(n-span.count);
++    return span;
++}
++
+ void LightmapBuilder::AddStaticLights(UModel* model, int lightMap)
+ {
+ 	size_t count = (size_t)width * height;
+@@ -105,11 +126,14 @@ void LightmapBuilder::AddStaticLights(UModel* model, int lightMap)
+ 			UActor* light = lightlist[lightindex];
+ 			if (light->LightType() != LT_None && light->LightBrightness() > 0)
+ 			{
++				const auto span = ActiveSpan(light);
++				if (!span.count) continue;
+ 				Shadow.Load(model, lightMap, lightindex);
+ 				// HP1's falloff, LightSource and LightRadiusInner (src/knowwonder/KWLightmap.cpp)
+ 				if (!engine->LaunchInfo.IsKnowWonder() || !KW::LightmapIllumination(light, width * height, WorldLocations(), base, WorldNormal(), Shadow.Pixels(), illuminationmap.data()))
+-					Effect.Run(light, width, height, WorldLocations(), base, WorldNormal(), Shadow.Pixels(), illuminationmap.data());
+-				AddLightContribution(light);
++					Effect.Run(light, span.count, 1, WorldLocations()+span.first, base, WorldNormal(),
++                        Shadow.Pixels()+span.first, illuminationmap.data());
++				AddLightContribution(light,span.first,span.count);
+ 			}
+ 		}
+ 	}
+@@ -146,15 +170,18 @@ void LightmapBuilder::AddDynamicLights(UModel* model, int lightMap, const Array<
+ 	{
+ 		if (light->LightType() != LT_None && light->LightBrightness() > 0)
+ 		{
++			const auto span = ActiveSpan(light);
++			if (!span.count) continue;
+ 			// HP1's falloff, LightSource and LightRadiusInner (src/knowwonder/KWLightmap.cpp)
+ 			if (!engine->LaunchInfo.IsKnowWonder() || !KW::LightmapIllumination(light, width * height, WorldLocations(), base, WorldNormal(), Shadow.Pixels(), illuminationmap.data()))
+-				Effect.Run(light, width, height, WorldLocations(), base, WorldNormal(), Shadow.Pixels(), illuminationmap.data());
+-			AddLightContribution(light);
++				Effect.Run(light, span.count, 1, WorldLocations()+span.first, base, WorldNormal(),
++                        Shadow.Pixels()+span.first, illuminationmap.data());
++			AddLightContribution(light,span.first,span.count);
+ 		}
+ 	}
+ }
+ 
+-void LightmapBuilder::AddLightContribution(UActor* light)
++void LightmapBuilder::AddLightContribution(UActor* light, int first, int active)
+ {
+ 	if (engine->LaunchInfo.IsKnowWonder()) // HP1's light colour and 7-bit clamps (src/knowwonder/KWLightmap.cpp)
+ 	{
+@@ -168,8 +195,8 @@ void LightmapBuilder::AddLightContribution(UActor* light)
+ 	float lightcolorG = lightcolor.g;
+ 	float lightcolorB = lightcolor.b;
+ 	const float* src = illuminationmap.data();
+-	float* dest = (float*)lightcolors.data();
+-	int size = width * height;
++	float* dest = (float*)(lightcolors.data()+first);
++    int size = active < 0 ? width * height : active;
+ #if defined(__ARM_NEON) || defined(__ARM_NEON__)
+     static const bool lightJobs=VitaConfigInt("light_accumulate_jobs",1)!=0;
+     static const bool useNeon=VitaConfigInt("light_neon_accumulate",1)!=0;
+@@ -319,11 +346,15 @@ vec3 LightmapBuilder::GetLightColor(UActor* light)
+ 		if (light->LifeSpan() <= 0.0f || !light->Skin() || !light->Skin()->Palette())
+ 			return vec3(0.0f);
+ 
+-		float t = light->LifeSpan() / light->Class->GetDefaultObject<UActor>()->LifeSpan();
++		const float life=light->Class->GetDefaultObject<UActor>()->LifeSpan();
++        if (!(life>0.0f)) return vec3(0.0f);
++        float t = std::clamp(light->LifeSpan()/life,0.0f,1.0f);
+ 		UPalette* palette = light->Skin()->Palette();
+ 		if (palette->Colors.empty())
+ 			return vec3(0.0f);
+-		uint32_t color = palette->Colors[(int)(t * palette->Colors.size())];
++		if (!std::isfinite(t) || t<0.0f) return vec3(0.0f);
++        const size_t index=std::min<size_t>(size_t(t*palette->Colors.size()),palette->Colors.size()-1);
++        uint32_t color = palette->Colors[index];
+ 		return vec3(
+ 			((color >> 16) & 0xff) * (1.0f / 255.0f),
+ 			((color >> 8) & 0xff) * (1.0f / 255.0f),
+@@ -340,7 +371,9 @@ vec3 LightmapBuilder::GetLightColor(UActor* light)
+ 		UPalette* palette = light->Skin()->Palette();
+ 		if (palette->Colors.empty())
+ 			return vec3(0.0f);
+-		uint32_t color = palette->Colors[(int)(t * palette->Colors.size())];
++		if (!std::isfinite(t) || t<0.0f) return vec3(0.0f);
++        const size_t index=std::min<size_t>(size_t(t*palette->Colors.size()),palette->Colors.size()-1);
++        uint32_t color = palette->Colors[index];
+ 		return vec3(
+ 			((color >> 16) & 0xff) * (1.0f / 255.0f),
+ 			((color >> 8) & 0xff) * (1.0f / 255.0f),
+diff --git a/src/engine/SurrealEngine/Light/LightmapBuilder.h b/src/engine/SurrealEngine/Light/LightmapBuilder.h
+index 896c119..96c1abf 100644
+--- a/src/engine/SurrealEngine/Light/LightmapBuilder.h
++++ b/src/engine/SurrealEngine/Light/LightmapBuilder.h
+@@ -2,6 +2,7 @@
+ 
+ #include "Math/vec.h"
+ #include "LightEffect.h"
++#include "scene_budget.h"
+ #include "Shadowmap.h"
+ 
+ class BspSurface;
+@@ -43,7 +44,10 @@ private:
+ 
+ 	void CalcWorldLocations(Coords MapCoords, const LightMapIndex& lmindex);
+ 
+-	void AddLightContribution(UActor* light);
++	NerfScene::LightBounds bounds;
++    bool boundsReady = false;
++    NerfScene::Span ActiveSpan(UActor* light);
++    void AddLightContribution(UActor* light, int first=0, int active=-1);
+ 
+ 	int width = 0;
+ 	int height = 0;
+diff --git a/src/engine/SurrealEngine/Light/Shadowmap.cpp b/src/engine/SurrealEngine/Light/Shadowmap.cpp
+index 36a7ea1..791c8a2 100644
+--- a/src/engine/SurrealEngine/Light/Shadowmap.cpp
++++ b/src/engine/SurrealEngine/Light/Shadowmap.cpp
+@@ -54,38 +54,30 @@ void Shadowmap::Load(UModel* model, int lightMap, int lightindex)
+ 	int size = width * height;
+ 	if (pixels.size() < size)
+ 		pixels.resize(size);
+-	if (tempbuf.size() < size)
+-		tempbuf.resize(size);
+ 	this->width = width;
+ 	this->height = height;
+ 
+ #if 1
+     static const bool fast=VitaConfigInt("shadow_fast_blur",1)!=0;
+     if(fast && width>0 && height>0){
+-        static thread_local std::vector<uint8_t> horizontal;
+-        horizontal.resize(size_t(size));
++        // One disjoint scratch range per job, including its two border
++        // rows. No cross-thread writes, allocations or second barrier.
++        static std::vector<uint8_t> horizontal;
++        horizontal.resize(size_t(size)+6u*width);
+         const auto* bits=model->LightBits.data()+lmindex.DataOffset+lightindex*pitch*height;
+-        for(int y=0;y<height;++y){
+-            const uint8_t* row=bits+y*pitch;
+-            auto* out=horizontal.data()+y*width;
+-            NerfShadowBlur::Horizontal(row,out,width);
+-        }
+-        struct Job{const uint8_t* src;float* dst;int w,h;};
+-        Job job{horizontal.data(),pixels.data(),width,height};
++        struct Job {const uint8_t* bits;uint8_t* tmp;float* dst;int w,h,pitch,parts;};
++        const int parts=size>=4096 && height>=6 && !VitaJobs::asyncActive ? 3 : 1;
++        Job job{bits,horizontal.data(),pixels.data(),width,height,pitch,parts};
+         auto run=[](void* raw,int part){
+             auto& j=*static_cast<Job*>(raw);
+-            for(int y=j.h*part/3;y<j.h*(part+1)/3;++y){
+-                const auto* top=j.src+std::max(0,y-1)*j.w;
+-                const auto* mid=j.src+y*j.w;
+-                const auto* bot=j.src+std::min(j.h-1,y+1)*j.w;
+-                float* dst=j.dst+y*j.w;
+-                NerfShadowBlur::Vertical(top,mid,bot,dst,j.w);
+-            }
++            NerfShadowBlur::Rows(j.bits,j.tmp,j.dst,j.w,j.h,j.pitch,part,j.parts);
+         };
+-        if(size>=4096 && !VitaJobs::asyncActive)VitaJobs::Run(run,&job,3);
+-        else for(int part=0;part<3;++part)run(&job,part);
++        if(parts==3) VitaJobs::Run(run,&job,3);
++        else run(&job,0);
+         return;
+     }
++	if (tempbuf.size() < size)
++		tempbuf.resize(size);
+ 	// Convert bits to floats that are easier to work with
+ 
+ 	const uint8_t* bits = model->LightBits.data() + lmindex.DataOffset + lightindex * pitch * height;
+diff --git a/src/engine/SurrealEngine/Native/NObject.cpp b/src/engine/SurrealEngine/Native/NObject.cpp
+index fc817ce..d0ab312 100644
+--- a/src/engine/SurrealEngine/Native/NObject.cpp
++++ b/src/engine/SurrealEngine/Native/NObject.cpp
+@@ -1,6 +1,8 @@
+ 
+ #include "Precomp.h"
+ #include "NObject.h"
++#include "NerfHudWarm.h"
++#include <array>
+ #include "VM/NativeFunc.h"
+ #include "VM/Frame.h"
+ #include "Package/PackageManager.h"
+@@ -668,42 +670,57 @@ void NObject::Dot_QuatQuat_U227(quaternion& A, quaternion& B, float& ReturnValue
+ 	ReturnValue = dot(vec3{A.x, A.y, A.z}, vec3{B.x, B.y, B.z});
+ }
+ 
+-void NObject::DynamicLoadObject(const std::string& ObjectName, UObject* ObjectClass, std::optional<bool> MayFail, UObject*& ReturnValue)
++// Keep only the parsed names, never a package or UObject. Resolve via
++// the live manager on every call, including its delayed-load processing.
++static bool NerfHudName(const std::string& path, NameString& object)
+ {
+-	ReturnValue = nullptr;
+-	std::string reason;
++    static const bool enabled=VitaConfigInt("hud_names",1)!=0;
++    if (!enabled || !NerfHudWarm::active || path.size()<=8 || path.size()>128 ||
++        path.compare(0,8,"NerfRes.")!=0 || path.back()=='.') return false;
++    struct Slot {std::string full; NameString name;};
++    static std::array<Slot,128> names;
++    auto& slot=names[std::hash<std::string>{}(path)&127];
++    if (slot.full!=path) {
++        NameString parsed(path.substr(path.rfind('.')+1));
++        slot.full=path;
++        slot.name=parsed;
++    } else ++NerfFrameMetrics::nameHits;
++    object=slot.name;
++    return true;
++}
+ 
+-	if (!ObjectName.empty())
+-	{
+-		auto dotpos = ObjectName.find('.');
+-		if (dotpos != 0 && dotpos != std::string::npos)
+-		{
+-			std::string packageName = ObjectName.substr(0, dotpos);
+-			std::string objectName = ObjectName.substr(dotpos + 1);
+-			// "Package.Group.Name" - look the object up by its name (HP1's storybook loads
+-			// "StoryBookTest.default.3_1_001"); the group is ignored like for "Package.Name".
+-			if (objectName.rfind('.') != std::string::npos)
+-				objectName = objectName.substr(objectName.rfind('.') + 1);
+-
+-			// keep why it failed (missing package and where it was looked for, or missing object)
+-			try
+-			{
+-				ReturnValue = engine->packages->GetPackage(packageName)->GetUObject(ObjectClass->Name, objectName);
+-				if (!ReturnValue)
+-					reason = "package " + packageName + " has no " + ObjectClass->Name.ToString() + " named " + objectName;
+-			}
+-			catch (const std::exception& e)
+-			{
+-				reason = e.what();
+-				// a missing package: keep the searched folders the first time, drop the stack trace
+-				static std::set<std::string> listed;
+-				size_t end = reason.find("\nCheck that");
+-				if (end == std::string::npos || !listed.insert(packageName).second)
+-					end = reason.find('\n');
+-				reason = reason.substr(0, end);
+-			}
+-		}
+-	}
++void NObject::DynamicLoadObject(const std::string& ObjectName, UObject* ObjectClass, std::optional<bool> MayFail, UObject*& ReturnValue)
++{
++    ReturnValue = nullptr;
++    std::string reason;
++    const auto dotpos=ObjectName.find('.');
++    if (ObjectClass && dotpos!=0 && dotpos!=std::string::npos)
++    {
++        NameString parsed;
++        std::string packageName;
++        const bool cached=NerfHudName(ObjectName,parsed);
++        if (!cached) {
++            packageName=ObjectName.substr(0,dotpos);
++            // Package.Group.Name and Package.Name both ignore the group.
++            parsed=NameString(ObjectName.substr(ObjectName.rfind('.')+1));
++        }
++        try {
++            static const NameString resources("NerfRes");
++            auto* package=engine->packages->GetPackage(cached ? resources : NameString(packageName));
++            ReturnValue=package->GetUObject(ObjectClass->Name,parsed);
++            if (!ReturnValue)
++                reason="package "+ObjectName.substr(0,dotpos)+" has no "+ObjectClass->Name.ToString()+
++                    " named "+ObjectName.substr(ObjectName.rfind('.')+1);
++        }
++        catch (const std::exception& e) {
++            reason=e.what();
++            static std::set<std::string> listed;
++            size_t end=reason.find("\nCheck that");
++            if (end==std::string::npos || !listed.insert(ObjectName.substr(0,dotpos)).second)
++                end=reason.find('\n');
++            reason=reason.substr(0,end);
++        }
++    }
+ 
+ 	if (!ReturnValue && (!MayFail || *MayFail == false))
+ 	{
+@@ -713,45 +730,7 @@ void NObject::DynamicLoadObject(const std::string& ObjectName, UObject* ObjectCl
+ 
+ void NObject::DynamicLoadObject_219(const std::string& ObjectName, UObject* ObjectClass, UObject*& ReturnValue)
+ {
+-	ReturnValue = nullptr;
+-	std::string reason;
+-
+-	if (!ObjectName.empty())
+-	{
+-		auto dotpos = ObjectName.find('.');
+-		if (dotpos != 0 && dotpos != std::string::npos)
+-		{
+-			std::string packageName = ObjectName.substr(0, dotpos);
+-			std::string objectName = ObjectName.substr(dotpos + 1);
+-			// "Package.Group.Name" - look the object up by its name (HP1's storybook loads
+-			// "StoryBookTest.default.3_1_001"); the group is ignored like for "Package.Name".
+-			if (objectName.rfind('.') != std::string::npos)
+-				objectName = objectName.substr(objectName.rfind('.') + 1);
+-
+-			// keep why it failed (missing package and where it was looked for, or missing object)
+-			try
+-			{
+-				ReturnValue = engine->packages->GetPackage(packageName)->GetUObject(ObjectClass->Name, objectName);
+-				if (!ReturnValue)
+-					reason = "package " + packageName + " has no " + ObjectClass->Name.ToString() + " named " + objectName;
+-			}
+-			catch (const std::exception& e)
+-			{
+-				reason = e.what();
+-				// a missing package: keep the searched folders the first time, drop the stack trace
+-				static std::set<std::string> listed;
+-				size_t end = reason.find("\nCheck that");
+-				if (end == std::string::npos || !listed.insert(packageName).second)
+-					end = reason.find('\n');
+-				reason = reason.substr(0, end);
+-			}
+-		}
+-	}
+-
+-	if (!ReturnValue)
+-	{
+-		LogMessage("Object.DynamicLoadObject: could not load '" + ObjectName + "'" + (reason.empty() ? "" : ": " + reason)); // reason
+-	}
++    DynamicLoadObject(ObjectName,ObjectClass,false,ReturnValue);
+ }
+ 
+ void NObject::Enable(UObject* Self, const NameString& ProbeFunc)
+diff --git a/src/engine/SurrealEngine/Package/Package.cpp b/src/engine/SurrealEngine/Package/Package.cpp
+index bc40dad..32b01f5 100644
+--- a/src/engine/SurrealEngine/Package/Package.cpp
++++ b/src/engine/SurrealEngine/Package/Package.cpp
+@@ -217,8 +217,9 @@ UObject* Package::GetUObject(const NameString& className, const NameString& obje
+ 	    static const bool cacheHud=VitaConfigInt("hud_export_ref_cache",1)!=0;
+     // Only asset lookup during the HUD scope; not map objects, dynamic
+     // classes, grouped lookups, imports, negative results or arbitrary packages.
+-    if(cacheHud && NerfHudWarm::active && ignoreGroup && Name=="NerfRes" &&
+-        (className=="Texture" || className=="Font" || className=="Sound")){
++    static const NameString resources("NerfRes"), texture("Texture"), font("Font"), sound("Sound");
++    if(cacheHud && NerfHudWarm::active && ignoreGroup && Name==resources &&
++        (className==texture || className==font || className==sound)){
+         if(!nerfHudRefs){
+             try{nerfHudRefs=std::make_unique<NerfHudRefCache>();}catch(...){}
+         }
+diff --git a/src/engine/SurrealEngine/Render/RenderCanvas.cpp b/src/engine/SurrealEngine/Render/RenderCanvas.cpp
+index 0f67b87..badc66d 100644
+--- a/src/engine/SurrealEngine/Render/RenderCanvas.cpp
++++ b/src/engine/SurrealEngine/Render/RenderCanvas.cpp
+@@ -1,6 +1,7 @@
+ 
+ #include "Precomp.h"
+ #include "NerfHudMetrics.h"
++#include "NerfFrameMetrics.h"
+ #include "VitaConfig.h"
+ #include "RenderSubsystem.h"
+ #include "VisibleMesh.h"
+@@ -172,6 +173,7 @@ void RenderSubsystem::PostRenderFlash()
+ 
+ void RenderSubsystem::DrawActor(UActor* actor, bool WireFrame, bool ClearZ)
+ {
++    NerfFrameMetrics::Scope cost(NerfFrameMetrics::canvasActor);
+ 	Device->SetSceneNode(&MainFrame.Frame);
+ 	if (ClearZ)
+ 		Device->ClearZ();
+@@ -277,15 +279,14 @@ void RenderSubsystem::DrawTileClipped(UTexture* Tex, float orgX, float orgY, flo
+ 	DrawTile(texinfo, dest, src, clipBox, Z, color, fog, flags);
+ }
+ 
+-Array<std::string> RenderSubsystem::FindTextBlocks(const std::string& text)
++const Array<std::string>& RenderSubsystem::FindTextBlocks(const std::string& text, Array<std::string>& textBlocks, bool cache)
+ {
+     // Cache only strings, never UObject references.
+     struct Words { std::string text; Array<std::string> words; bool valid=false; };
+     static Words wordsCache[32];
+-    const bool cacheable=text.size()<=256;
++    const bool cacheable=cache && text.size()<=256;
+     auto& slot=wordsCache[std::hash<std::string>{}(text)&31];
+     if(cacheable && slot.valid && slot.text==text) return slot.words;
+-    Array<std::string> textBlocks;
+ 	size_t pos = 0;
+ 	while (pos < text.size())
+ 	{
+@@ -307,7 +308,13 @@ Array<std::string> RenderSubsystem::FindTextBlocks(const std::string& text)
+ 			pos = end;
+ 		}
+ 	}
+-    if(cacheable) { slot.text=text; slot.words=textBlocks; slot.valid=true; }
++    if(cacheable) {
++        slot.valid=false;
++        slot.text=text;
++        slot.words=std::move(textBlocks);
++        slot.valid=true;
++        return slot.words;
++    }
+     return textBlocks;
+ }
+ 
+@@ -388,7 +395,11 @@ void RenderSubsystem::DrawText(UFont* font, vec4 color, float orgX, float orgY,
+ 	float totalHeight = 0.0f;
+ 
+ 	if (!noDraw) ++NerfHudMetrics::textCalls;
+-	Array<std::string> textBlocks = FindTextBlocks(text);
++	// A nested draw must not replace a slot borrowed by its caller.
++    static unsigned textDepth=0;
++    struct TextScope { TextScope(){++textDepth;} ~TextScope(){--textDepth;} } scope;
++    Array<std::string> temporary;
++    const auto& textBlocks = FindTextBlocks(text,temporary,textDepth==1);
+ 	size_t lineBegin = 0;
+ 	float lineWidth = 0.0f;
+ 	float lineHeight = 0.0f;
+diff --git a/src/engine/SurrealEngine/Render/RenderSubsystem.h b/src/engine/SurrealEngine/Render/RenderSubsystem.h
+index 9d7b235..a0d145a 100644
+--- a/src/engine/SurrealEngine/Render/RenderSubsystem.h
++++ b/src/engine/SurrealEngine/Render/RenderSubsystem.h
+@@ -99,7 +99,7 @@ private:
+ 	void DrawCollisionDebug();
+ 	void DrawTile(TextureInfo& texinfo, const Rectf& dest, const Rectf& src, const Rectf& clipBox, float Z, vec4 color, vec4 fog, uint32_t flags);
+ 
+-	static Array<std::string> FindTextBlocks(const std::string& text);
++	static const Array<std::string>& FindTextBlocks(const std::string& text, Array<std::string>& temp, bool cache);
+ 	void DrawTextBlockRange(float x, float y, const Array<std::string>& textBlocks, size_t start, size_t end, UFont* font, vec4 color, uint32_t polyflags, float spaceX);
+ 
+ 	float LevelTimeElapsed = 0.0f;
+diff --git a/src/engine/SurrealEngine/Render/VisibleFrame.cpp b/src/engine/SurrealEngine/Render/VisibleFrame.cpp
+index fda0be3..f533559 100644
+--- a/src/engine/SurrealEngine/Render/VisibleFrame.cpp
++++ b/src/engine/SurrealEngine/Render/VisibleFrame.cpp
+@@ -322,15 +322,10 @@ void VisibleFrame::ProcessNodeSurface(BspNode* node, bool front)
+ 	UModel* model = engine->Level->Model;
+ 	const BspSurface& surface = model->Surfaces[node->Surf];
+ 
+-#ifdef __vita__ // vita-earlyback
+-	{
+-		uint32_t flags = surface.PolyFlags;
+-		if (surface.Material)
+-			flags |= surface.Material->PolyFlags();
+-		if (!(flags & PF_TwoSided) && dot(ViewLocation, vec4(node->PlaneX, node->PlaneY, node->PlaneZ, -node->PlaneW)) < 0.0f)
+-			return;
+-	}
+-#endif
++    uint32_t PolyFlags = surface.PolyFlags;
++    if (surface.Material) PolyFlags |= surface.Material->PolyFlags();
++    const bool cameraFront = dot(ViewLocation, vec4(node->PlaneX, node->PlaneY, node->PlaneZ, -node->PlaneW)) >= 0.0f;
++    if (!cameraFront && !(PolyFlags & PF_TwoSided)) return;
+ 
+ 	int numverts = node->NumVertices;
+ 	vec3* points = engine->render->GetTempVertexBuffer(numverts);
+@@ -356,27 +351,11 @@ void VisibleFrame::ProcessNodeSurface(BspNode* node, bool front)
+ 		}
+ 	}
+ 
+-	uint32_t PolyFlags = surface.PolyFlags;
+-	UTexture* texture = surface.Material;
+-	if (!texture)
+-		texture = engine->LevelInfo->DefaultTexture();
+-
+-	if (surface.Material)
+-		PolyFlags |= surface.Material->PolyFlags();
+-
+-	VisibleNode info;
+-	info.Node = node;
+-	// Whether the camera is in front of this node's own plane (a coplanar node can face the other way): the surface
+-	// then takes the front zone (Zone1) for its ambient light and texture panning. ProcessNode's swapFrontAndBack is the
+-	// opposite (true when the camera is behind its plane).
+-	info.Front = dot(ViewLocation, vec4(node->PlaneX, node->PlaneY, node->PlaneZ, -node->PlaneW)) >= 0.0f;
+-	info.PolyFlags = PolyFlags;
+-
+-	// A one-sided surface seen from behind is neither drawn nor an occluder, as in UE1's BSP renderer. HP2's PrivetDr
+-	// has a lone editor guide plane (greenguide, not invisible on one side) between the title shot's camera and its sky
+-	// backdrop: drawn from behind it hid the sky as a dark rectangle behind the Harry Potter logo.
+-	if (!info.Front && !(PolyFlags & PF_TwoSided))
+-		return;
++    UTexture* texture = surface.Material ? surface.Material : engine->LevelInfo->DefaultTexture();
++    VisibleNode info;
++    info.Node = node;
++    info.Front = cameraFront;
++    info.PolyFlags = PolyFlags;
+ 
+ 	if (PortalDepth < 4)
+ 	{
+diff --git a/src/engine/SurrealEngine/Render/VisibleMesh.cpp b/src/engine/SurrealEngine/Render/VisibleMesh.cpp
+index 5095d1d..19828ca 100644
+--- a/src/engine/SurrealEngine/Render/VisibleMesh.cpp
++++ b/src/engine/SurrealEngine/Render/VisibleMesh.cpp
+@@ -10,6 +10,8 @@
+ #include "VisibleMesh.h"
+ #include "NerfRenderPerf.h"
+ #include "mesh_stream.h"
++#include "cpu_faces.h"
++#include "NerfFrameMetrics.h"
+ #include "VisibleFrame.h"
+ #include "RenderSubsystem.h"
+ #include "RenderDevice/RenderDevice.h"
+@@ -272,7 +274,19 @@ if (t1 != 0.0f)
+             costQ8=std::max(1u,(costQ8*7+sample)/8);
+         }
+     }
+-	GouraudVertex vertices[3];
++	static const bool cpuBatch = VitaConfigInt("cpu_face_batch",1)!=0;
++    NerfScene::Faces<GouraudVertex> cpu;
++    bool gpuOpen=false;
++    auto flushCpu = [&] {
++        cpu.flush([&](const GouraudVertex* v, unsigned triangles, uint32_t flags) {
++            ++NerfFrameMetrics::cpuGroups;
++            NerfFrameMetrics::cpuTris+=triangles;
++            if (triangles==1)
++                frame->Device->DrawGouraudPolygon(&frame->Frame, textureRun.info, v, 3, flags);
++            else
++                frame->Device->DrawGouraudTriangles(&frame->Frame, textureRun.info, v, int(triangles), flags);
++        });
++    };
+ 	static const bool stream = VitaConfigInt("mesh_stream", 1) != 0;
+     bool streamAvailable = stream && renderFast;
+     for (size_t fi = 0; fi < mesh->Tris.size(); ++fi)
+@@ -299,12 +313,16 @@ if (t1 != 0.0f)
+ 			continue;
+ 		}
+ 
++        const bool tryGpu=gpuClassic && !(renderflags&(PF_Environment|PF_Masked|PF_Translucent|PF_Modulated|PF_Highlighted));
++        if (cpu.count && (tryGpu || cpu.different(tex,renderflags|PF_RenderFog) ||
++            textureRun.info.Texture!=tex || tex->TextureModified || tex->FrameCounter!=engine->render->TextureFrameCounter))
++            flushCpu();
+         textureRun.Prepare(*engine->render, tex, renderFast);
+         TextureInfo& texinfo = textureRun.info;
+         const float uscale = textureRun.u, vscale = textureRun.v;
+ 
+         if(gpuClassic) {
+-            if(!(renderflags&(PF_Environment|PF_Masked|PF_Translucent|PF_Modulated|PF_Highlighted))) {
++            if(tryGpu) {
+                 if (streamAvailable && !(renderflags & PF_Invisible)) {
+                     const size_t sent = NerfStream::Emit(mesh->Tris, fi,
+                         [&](const MeshTri& f) { return f.TextureIndex == tri.TextureIndex && f.PolyFlags == tri.PolyFlags; },
+@@ -314,7 +332,7 @@ if (t1 != 0.0f)
+                         },
+                         frame->Device, &frame->Frame, texinfo, renderflags | PF_RenderFog,
+                         *mesh, vertexOffsets, uscale, vscale, streamAvailable);
+-                    if (sent) { fi += sent - 1; continue; }
++                    if (sent) { gpuOpen=false; fi += sent - 1; continue; }
+                 }
+                 NerfGpuVertex gpuVertices[3]{};
+                 bool valid=true;
+@@ -328,12 +346,13 @@ if (t1 != 0.0f)
+                     static_assert(sizeof(data)==sizeof(NerfGpuVertex),"vertex layout");
+                     std::memcpy(&gpuVertices[i],data,sizeof(data));
+                 }
+-                if(valid && frame->Device->NerfGpuTriangle(&frame->Frame,texinfo,gpuVertices,renderflags|PF_RenderFog)) continue;
++                if(valid && frame->Device->NerfGpuTriangle(&frame->Frame,texinfo,gpuVertices,renderflags|PF_RenderFog)) { gpuOpen=true; continue; }
+             }
+-            frame->Device->NerfGpuEnd();
++            if (gpuOpen) { frame->Device->NerfGpuEnd(); gpuOpen=false; }
+             if (cache.empty() && count) cache.resize(count);
+         }
+-		vec3 normals[3];
++		auto* vertices=cpu.begin(tex,renderflags|PF_RenderFog);
++        vec3 normals[3];
+         size_t nerfIndices[3]{};
+ 		for (int i = 0; i < 3; i++)
+ 		{
+@@ -342,7 +361,7 @@ if (t1 != 0.0f)
+             nerfIndices[i]=vindex;
+             NerfVertex scratch;
+             NerfVertex& cached = vindex < cache.size() ? cache[vindex] : scratch;
+-            if (!cached.valid && !buildVertex(vindex, cached)) return false;
++            if (!cached.valid && !buildVertex(vindex, cached)) { flushCpu(); return false; }
+             vertices[i].Point = cached.point;
+             vertices[i].UV = { tri.UV[i].x * uscale, tri.UV[i].y * vscale };
+             normals[i] = cached.normal;
+@@ -374,11 +393,11 @@ if (t1 != 0.0f)
+ 		}
+ 
+ 		KW::ApplyOpacityVertices(opacity, vertices, 3);
+-		renderflags |= PF_RenderFog;
+-
+-		frame->Device->DrawGouraudPolygon(&frame->Frame, texinfo, vertices, 3, renderflags);
++		++cpu.count;
++        if (!cpuBatch || !renderFast || cpu.count==cpu.limit) flushCpu();
+ 	}
+-	return needTranslucentPass;
++	flushCpu();
++    return needTranslucentPass;
+ }
+ 
+ bool VisibleMesh::DrawLodMesh(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor, ULodMesh* mesh, const mat4& ObjectToWorld, const mat3& ObjectNormalToWorld, float scale, bool translucentPass)
+@@ -687,7 +706,19 @@ if (t1 != 0.0f)
+             costQ8=std::max(1u,(costQ8*7+sample)/8);
+         }
+     }
+-	GouraudVertex vertices[3];
++	static const bool cpuBatch = VitaConfigInt("cpu_face_batch",1)!=0;
++    NerfScene::Faces<GouraudVertex> cpu;
++    bool gpuOpen=false;
++    auto flushCpu = [&] {
++        cpu.flush([&](const GouraudVertex* v, unsigned triangles, uint32_t flags) {
++            ++NerfFrameMetrics::cpuGroups;
++            NerfFrameMetrics::cpuTris+=triangles;
++            if (triangles==1)
++                frame->Device->DrawGouraudPolygon(&frame->Frame, textureRun.info, v, 3, flags);
++            else
++                frame->Device->DrawGouraudTriangles(&frame->Frame, textureRun.info, v, int(triangles), flags);
++        });
++    };
+ 	static const bool stream = VitaConfigInt("mesh_stream", 1) != 0;
+     bool streamAvailable = stream && renderFast;
+     for (size_t fi = 0; fi < faces.size(); ++fi)
+@@ -721,12 +752,16 @@ if (t1 != 0.0f)
+ 			continue;
+ 		}
+ 
++        const bool tryGpu=gpuClassic && !(renderflags&(PF_Environment|PF_Masked|PF_Translucent|PF_Modulated|PF_Highlighted));
++        if (cpu.count && (tryGpu || cpu.different(tex,renderflags|PF_RenderFog) ||
++            textureRun.info.Texture!=tex || tex->TextureModified || tex->FrameCounter!=engine->render->TextureFrameCounter))
++            flushCpu();
+         textureRun.Prepare(*engine->render, tex, renderFast);
+         TextureInfo& texinfo = textureRun.info;
+         const float uscale = textureRun.u, vscale = textureRun.v;
+ 
+         if(gpuClassic) {
+-            if(!(renderflags&(PF_Environment|PF_Masked|PF_Translucent|PF_Modulated|PF_Highlighted))) {
++            if(tryGpu) {
+                 if (streamAvailable && !(renderflags & PF_Invisible)) {
+                     const size_t sent = NerfStream::Emit(faces, fi,
+                         [&](const MeshFace& f) { return f.MaterialIndex == face.MaterialIndex; },
+@@ -735,7 +770,7 @@ if (t1 != 0.0f)
+                         },
+                         frame->Device, &frame->Frame, texinfo, renderflags | PF_RenderFog,
+                         *mesh, vertexOffsets, uscale, vscale, streamAvailable);
+-                    if (sent) { fi += sent - 1; continue; }
++                    if (sent) { gpuOpen=false; fi += sent - 1; continue; }
+                 }
+                 NerfGpuVertex gpuVertices[3]{};
+                 bool valid=true;
+@@ -749,12 +784,13 @@ if (t1 != 0.0f)
+                     static_assert(sizeof(data)==sizeof(NerfGpuVertex),"vertex layout");
+                     std::memcpy(&gpuVertices[i],data,sizeof(data));
+                 }
+-                if(valid && frame->Device->NerfGpuTriangle(&frame->Frame,texinfo,gpuVertices,renderflags|PF_RenderFog)) continue;
++                if(valid && frame->Device->NerfGpuTriangle(&frame->Frame,texinfo,gpuVertices,renderflags|PF_RenderFog)) { gpuOpen=true; continue; }
+             }
+-            frame->Device->NerfGpuEnd();
++            if (gpuOpen) { frame->Device->NerfGpuEnd(); gpuOpen=false; }
+             if (cache.empty() && count) cache.resize(count);
+         }
+-		vec3 normals[3];
++		auto* vertices=cpu.begin(tex,renderflags|PF_RenderFog);
++        vec3 normals[3];
+         size_t nerfIndices[3]{};
+ 		for (int i = 0; i < 3; i++)
+ 		{
+@@ -766,7 +802,7 @@ if (t1 != 0.0f)
+             nerfIndices[i]=vindex;
+             NerfVertex scratch;
+             NerfVertex& cached = vindex < cache.size() ? cache[vindex] : scratch;
+-            if (!cached.valid && !buildVertex(vindex, cached)) return false;
++            if (!cached.valid && !buildVertex(vindex, cached)) { flushCpu(); return false; }
+             vertices[i].Point = cached.point;
+             vertices[i].UV = { wedge.U * uscale, wedge.V * vscale };
+             normals[i] = cached.normal;
+@@ -798,12 +834,12 @@ if (t1 != 0.0f)
+ 		}
+ 
+ 		KW::ApplyOpacityVertices(opacity, vertices, 3);
+-		renderflags |= PF_RenderFog;
+-
+-		frame->Device->DrawGouraudPolygon(&frame->Frame, texinfo, vertices, 3, renderflags);
++		++cpu.count;
++        if (!cpuBatch || !renderFast || cpu.count==cpu.limit) flushCpu();
+ 	}
+ 
+-	return needTranslucentPass;
++	flushCpu();
++    return needTranslucentPass;
+ }
+ 
+ bool VisibleMesh::DrawSkeletalMesh(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor, USkeletalMesh* mesh, const mat4& ObjectToWorld, const mat3& ObjectNormalToWorld, float scale, bool translucentPass)
+diff --git a/vita/NerfFrameMetrics.h b/vita/NerfFrameMetrics.h
+index 8db099b..1314931 100644
+--- a/vita/NerfFrameMetrics.h
++++ b/vita/NerfFrameMetrics.h
+@@ -10,16 +10,24 @@ inline unsigned navDepth=0;
+ // Engine thread only, accumulated over the same 120 frames as FRAME_BUDGET.
+ inline uint64_t bsp=0, visibility=0, lightJoin=0, opaque=0, actors=0, translucent=0, portals=0, hud=0;
+ inline unsigned reusedLists=0, atlasSaved=0, streamTris=0, workLate=0, hudWholeSkipped=0;
++inline uint64_t canvasActor=0, preSum=0, overlaySum=0, postSum=0, texelsSkipped=0;
++inline unsigned cpuGroups=0, cpuTris=0, nameHits=0;
+ inline void ReportRender() {
+     char line[512];
+     using U = unsigned long long;
+     std::snprintf(line, sizeof(line),
+         "frame=%llu n=120 bsp_us=%llu visibility_us=%llu light_join_us=%llu opaque_us=%llu "
+         "actors_us=%llu translucent_us=%llu portals_us=%llu hud_us=%llu reused_lists=%u "
+-        "atlas_saved=%u stream_tris=%u work_over_16667=%u hud_whole_skipped=%u",
++        "atlas_saved=%u stream_tris=%u work_over_16667=%u hud_whole_skipped=%u "
++        "pre_us=%llu overlays_us=%llu post_us=%llu canvas_actor_us=%llu cpu_groups=%u "
++        "cpu_tris=%u name_hits=%u texels_skipped=%llu",
+         U(frame), U(bsp), U(visibility), U(lightJoin), U(opaque), U(actors), U(translucent),
+-        U(portals), U(hud), reusedLists, atlasSaved, streamTris, workLate, hudWholeSkipped);
++        U(portals), U(hud), reusedLists, atlasSaved, streamTris, workLate, hudWholeSkipped,
++        U(preSum), U(overlaySum), U(postSum), U(canvasActor), cpuGroups, cpuTris, nameHits,
++        U(texelsSkipped));
+     NerfSessionLog::Write("RENDER_COST",line);
++    canvasActor=preSum=overlaySum=postSum=texelsSkipped=0;
++    cpuGroups=cpuTris=nameHits=0;
+     bsp=visibility=lightJoin=opaque=actors=translucent=portals=hud=0;
+     reusedLists=atlasSaved=streamTris=workLate=hudWholeSkipped=0;
+ }
+@@ -43,6 +51,9 @@ inline void Begin(uint64_t bytes,uint64_t micros,uint64_t now,uint64_t pace) {
+     if (measure && start && now >= start) {
+         static NerfFrameWindow window;
+         hud += preRender + renderOverlays + postRender;
++        preSum+=preRender;
++        overlaySum+=renderOverlays;
++        postSum+=postRender;
+         workLate += now-start > pace && now-start-pace > 16667;
+         if (window.Add(now-start, {tick,draw,audio,nav,glWait,pace})) {
+             char line[512];
+diff --git a/vita/NerfShadowBlur.h b/vita/NerfShadowBlur.h
+index 408a35d..5507fb5 100644
+--- a/vita/NerfShadowBlur.h
++++ b/vita/NerfShadowBlur.h
+@@ -14,3 +14,19 @@ inline void Vertical(const uint8_t* top,const uint8_t* mid,const uint8_t* bot,fl
+     for(int x=0;x<width;++x)dst[x]=float(top[x]+2*mid[x]+bot[x])*0.125f;
+ }
+ }
++
++namespace NerfShadowBlur {
++inline void Rows(const uint8_t* bits, uint8_t* scratch, float* out, int w, int h,
++                 int pitch, int part, int parts) {
++    const int start=h*part/parts, end=h*(part+1)/parts;
++    auto* rows=scratch+(start+2*part)*w;
++    for (int y=start-1; y<=end; ++y) {
++        const int source=std::clamp(y,0,h-1);
++        Horizontal(bits+source*pitch,rows+(y-start+1)*w,w);
++    }
++    for (int y=start; y<end; ++y) {
++        const auto* p=rows+(y-start)*w;
++        Vertical(p,p+w,p+2*w,out+y*w,w);
++    }
++}
++}
+diff --git a/vita/VitaParallelVis.inc b/vita/VitaParallelVis.inc
+index a779a46..bdf1843 100644
+--- a/vita/VitaParallelVis.inc
++++ b/vita/VitaParallelVis.inc
+@@ -21,6 +21,8 @@
+ 
+ #ifdef __vita__
+ #include "VitaJobs.h"
++#include "VitaLevelEpoch.h"
++#include "scene_budget.h"
+ #include "VitaStats.h"
+ #include "Packages/Engine/Actors/Info/UWarpZoneInfo.h"
+ #include "Packages/Engine/Actors/Info/USkyZoneInfo.h"
+@@ -101,29 +103,25 @@ namespace VitaVis
+ 
+ 	inline double NowUs() { return (double)sceKernelGetProcessTimeWide(); }
+ 
+-	// parallel_vis=2: Trial walks of each kind (every walk: the frame's and its sky / mirror / warp frames), then the faster is held
+-	struct Auto
+-	{
+-		enum { TrialWalks = 48, HoldWalks = 1200 };
+-		int phase = 0;              // 0: trying the old way, 1: trying the strips, 2: holding the choice
+-		int count = 0;
+-		double serialUs = 0.0, parallelUs = 0.0;
+-		bool useParallel = false;
+-		bool decided = false;
+-		double walkStart = 0.0;
+-	};
+-	inline Auto autoMode;
+-
+-	// Whether this walk should try the strips
+-	inline bool WantParallel()
+-	{
+-		switch (VitaVisMode())
+-		{
+-		case 0: return false;
+-		case 1: return true;
+-		default: return autoMode.phase == 1 || (autoMode.phase == 2 && autoMode.useParallel);
+-		}
+-	}
++    inline NerfScene::WalkPolicy policy;
++    inline int policyEpoch = -1;
++    inline UModel* policyModel = nullptr;
++    inline double walkStart = 0.0;
++    inline bool measureWalk = false;
++
++    inline bool WantParallel(UModel* model, int depth)
++    {
++        if (policyModel != model || policyEpoch != vitaLevelEpoch) {
++            policy = {};
++            policyModel = model;
++            policyEpoch = vitaLevelEpoch;
++            checkedModel = nullptr;
++        }
++        const int mode = VitaVisMode();
++        measureWalk = (mode == 2 && depth == 0);
++        if (measureWalk) walkStart = NowUs();
++        return mode == 1 || (measureWalk && policy.want());
++    }
+ 
+ 	inline bool BoundsNest(UModel* model)
+ 	{
+@@ -378,8 +376,7 @@ bool VisibleFrame::VitaProcessParallel(const Array<PortalSpan>& portalSpans, con
+ {
+ 	using namespace VitaVis;
+ 	UModel* model = engine->Level->Model;
+-	autoMode.walkStart = NowUs();
+-	if (!WantParallel() || VitaJobs::Mode() < 2 || !VitaJobs::Start() || engine->LaunchInfo.IsHarryPotter2() || model->Nodes.empty() ||
++	if (!WantParallel(model, PortalDepth) || VitaJobs::Mode() < 2 || !VitaJobs::Start() || engine->LaunchInfo.IsHarryPotter2() || model->Nodes.empty() ||
+ 		!BoundsNest(model))
+ 	{
+ 		VitaStats::visSerial++;
+@@ -567,44 +564,13 @@ Array<PortalSpan> VisibleFrame::VitaReplayPortal(BspNode* node)
+ // After every walk (VisibleFrame::Process, apply_fixes #83): its time, for parallel_vis=2
+ void VitaVisWalkDone(bool parallel)
+ {
+-	using namespace VitaVis;
+-	if (VitaVisMode() != 2)
+-		return;
+-	Auto& a = autoMode;
+-	const double us = NowUs() - a.walkStart;
+-	if (a.phase == 0)
+-		a.serialUs += us;
+-	else if (a.phase == 1)
+-	{
+-		if (!parallel)   // the strips could not run (no workers): the old way it is
+-		{
+-			a.phase = 2;
+-			a.count = 0;
+-			a.useParallel = false;
+-			return;
+-		}
+-		a.parallelUs += us;
+-	}
+-	if (++a.count < (a.phase == 2 ? (int)Auto::HoldWalks : (int)Auto::TrialWalks))
+-		return;
+-	a.count = 0;
+-	if (a.phase < 2)
+-	{
+-		a.phase++;
+-		if (a.phase == 2)
+-		{
+-			const bool faster = a.parallelUs < a.serialUs * 0.95;   // a clear gain only
+-			if (!a.decided || faster != a.useParallel)
+-				LogMessage("VitaParallelVis auto: " + std::to_string(a.serialUs / Auto::TrialWalks / 1000.0) + " ms a walk on one core, " +
+-					std::to_string(a.parallelUs / Auto::TrialWalks / 1000.0) + " ms on three: " + (faster ? "three cores" : "one core"));
+-			a.useParallel = faster;
+-			a.decided = true;
+-		}
+-	}
+-	else
+-	{
+-		a.phase = 0;   // measure again where the player is now
+-		a.serialUs = a.parallelUs = 0.0;
+-	}
++    using namespace VitaVis;
++    if (!measureWalk) return;
++    measureWalk = false;
++    if (policy.finish(parallel, NowUs()-walkStart)) {
++        LogMessage("B41 VIS serial_median_us="+std::to_string(policy.serialMedian)+
++                   " parallel_median_us="+std::to_string(policy.parallelMedian)+
++                   " parallel="+std::to_string(policy.chosen));
++    }
+ }
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/vita/VitaViewReplay.inc b/vita/VitaViewReplay.inc
+index 1ed785e..a42cd5e 100644
+--- a/vita/VitaViewReplay.inc
++++ b/vita/VitaViewReplay.inc
+@@ -229,6 +229,19 @@ bool VisibleFrame::VitaViewWalk()
+ 		Clipper.Setup(worldToProjection, {}, PortalPlane);
+ 	}
+ 
++    // On a moving camera the previous event stream is never reused.
++    // Record on the second identical view, then replay from the third.
++    static const bool stableOnly = VitaConfigInt("view_record_stable", 1) != 0;
++    if (stableOnly && VitaViewMode()==0 && !sameView &&
++        (log.model!=model || log.epoch!=vitaLevelEpoch || std::memcmp(key,log.key,sizeof(key))!=0)) {
++        log.valid=false;
++        log.recording=false;
++        log.model=model;
++        log.epoch=vitaLevelEpoch;
++        std::memcpy(log.key,key,sizeof(key));
++        return false;
++    }
++
+ 	// The full walk, logged
+ 	if (sameView && VitaViewMode() == 1)
+ 		vitaCheckEvents.swap(log.events);
