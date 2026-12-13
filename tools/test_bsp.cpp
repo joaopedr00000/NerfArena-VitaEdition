@@ -47,9 +47,23 @@ int main(){
     dvec3 p(range(rng),range(rng),range(rng));
     dvec3 dir = normalize(dvec3(range(rng),range(rng),range(rng)));
     dvec3 e = dvec3(1+std::abs(range(rng))/6);
-    check(0, TraceAABBModel().Trace(&owner,&m,p,0,dir,67,e,false), TraceAABBModel(true).Trace(&owner,&m,p,0,dir,67,e,false));
+    check(0, TraceAABBModel().Trace(&owner,&m,p,0,dir,67,e,false), TraceAABBModel(true,true,true).Trace(&owner,&m,p,0,dir,67,e,false));
     check(1, TraceRayModel().Trace(&owner,&m,p,0,dir,67,false), TraceRayModel(true).Trace(&owner,&m,p,0,dir,67,false));
     check(2, OverlapAABBModel().TestOverlap(&owner,&m,vec3(p),vec3(e),false), OverlapAABBModel(true).TestOverlap(&owner,&m,vec3(p),vec3(e),false));
+ }
+ // More than 64 deferred siblings. Only the deepest leaf intersects.
+ UModel deep;
+ deep.LeafHulls=m.LeafHulls;
+ deep.Nodes.resize(325);
+ for (int i=0;i<161;++i) {
+    deep.Nodes[i].Front=162+i;
+    deep.Nodes[i].Back=i+1;
+ }
+ deep.Nodes[161].CollisionBound=0;
+ for (bool worker : {false,true}) {
+    TraceAABBModel tracer(true,worker,false);
+    auto hits=tracer.Trace(&owner,&deep,dvec3(-25,0,0),0,dvec3(1,0,0),60,dvec3(5),false);
+    assert(!hits.empty() && hits.front().Node==&deep.Nodes[161]);
  }
  for (int count : n) assert(count > 0);
  printf("20000 BSP queries per model passed, multihit sweeps=%d rays=%d overlaps=%d\n",n[0],n[1],n[2]);

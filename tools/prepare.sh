@@ -49,5 +49,8 @@ for pass in vm_perf collision_perf render_perf audio_perf frame_perf; do
   python3 "$ROOT/tools/$pass.py" "$WORK/flipendo"
 done
 
+patch --batch --fuzz=0 -p1 -d "$WORK/flipendo" < "$ROOT/tools/vita_runtime.patch"
+python3 "$ROOT/tools/vita_runtime.py" "$WORK/flipendo"
+
 # Replace upstream branding with the user-provided Nerf artwork.
 python3 "$ROOT/tools/make_nerf_livearea.py" "$ROOT/assets/livearea" "$WORK/flipendo/vita/sce_sys"

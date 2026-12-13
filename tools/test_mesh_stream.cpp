@@ -1,0 +1,71 @@
+#include "mesh_stream.h"
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+struct Face { unsigned Indices[3]{2,0,1}; int material=7; };
+struct Vertex { float a[3], b[3], c[3], d[3], uv[2]; };
+struct Point { float x,y,z; };
+struct Wedge { unsigned Vertex, U, V; };
+struct Mesh {
+    std::vector<Point> Verts, Normals;
+    std::vector<unsigned> ReMapAnimVerts{0,2,1};
+    std::vector<Wedge> Wedges{{0,5,2},{1,123,252},{2,19,14}};
+};
+struct Device {
+    std::vector<Vertex> out;
+    bool fail=false;
+    int draws=0;
+    Vertex* NerfGpuReserve(int*, int&, unsigned flags, unsigned n, float& u, float& v) {
+        assert(flags==77 && n<=2000 && n>=4);
+        if (fail) return nullptr;
+        u=.003f; v=.034f;
+        out.resize(3*n);
+        return out.data();
+    }
+    void NerfGpuEnd(){++draws;}
+};
+int main(){
+    Mesh m;
+    Device d;
+    for(int i=0;i<6;++i){
+        m.Verts.push_back({i+.25f,i-.2f,i*1.5f});
+        m.Normals.push_back({i-.93f,i+.77f,i*1.3f});
+    }
+    std::vector<Face> f(2010);
+    int info=0;
+    bool available=true;
+    int offsets[]={0,3};
+    auto emit=[&](std::size_t first) {
+        return NerfStream::Emit(f,first,[](const Face& x){return x.material==7;},
+            [&](const Face& x,int k,float& u,float& v){return NerfStream::LodIndex(m,0,x,k,u,v);},
+            &d,&info,info,77,m,offsets,.534f,1.012f,available);
+    };
+    assert(emit(0)==2000 && d.out.size()==6000);
+    assert(emit(2000)==10 && d.draws==2);
+    f[16].material=3;
+    f[8].Indices[0]=99;
+    assert(emit(0)==8 && emit(8)==0 && emit(9)==7);
+    for(std::size_t k=0;k<d.out.size();++k) {
+        auto w=m.Wedges[f[9+k/3].Indices[k%3]];
+        unsigned i=m.ReMapAnimVerts[w.Vertex];
+        auto a=m.Verts[i],b=m.Verts[i+3],c=m.Normals[i],n=m.Normals[i+3];
+        float old[]={a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z,n.x,n.y,n.z,w.U*.534f,w.V*1.012f};
+        old[12]*=.003f; old[13]*=.034f;
+        assert(!std::memcmp(old,&d.out[k],sizeof(old)));
+    }
+    d.fail=true;
+    assert(emit(0)==0);
+    d.fail=false;
+    assert(!available && emit(0)==0);
+    available=true;
+    assert(emit(2010-3)==0);
+    offsets[1]=4;
+    assert(emit(0)==0);
+    offsets[1]=3;
+    m.ReMapAnimVerts.resize(1);
+    assert(emit(0)==0);
+    m.ReMapAnimVerts.clear();
+    assert(emit(0)==8 && d.draws==5);
+    std::puts("Mesh stream matches legacy bytes, run limits and fallback paths passed");
+}
