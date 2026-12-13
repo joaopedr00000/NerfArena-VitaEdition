@@ -2,8 +2,35 @@
 #include <algorithm>
 #include <cstddef>
 #include <type_traits>
+#include <cstdint>
+#ifdef __vita__
+#include "VitaJobs.h"
+#include "VitaConfig.h"
+#endif
 
 namespace NerfStream {
+struct PreparedVertex { std::size_t index; float u, v; };
+// Each partition owns distinct output vertices. No engine callbacks, texture
+// lookups, GL operations, allocation, or mutable UObject reads on workers.
+template<class Vertex,class Mesh>
+inline void Fill(Vertex* out, const PreparedVertex* input, const Mesh& mesh,
+                 std::size_t first,std::size_t end,std::size_t off0,std::size_t off1,
+                 float us,float vs,float um,float vm) {
+    for (std::size_t i=first;i<end;++i) {
+        const auto& q=input[i];
+        const auto a=q.index+off0,b=q.index+off1;
+        const auto& p=mesh.Verts[a];
+        const auto& t=mesh.Verts[b];
+        const auto& n=mesh.Normals[a];
+        const auto& m=mesh.Normals[b];
+        out[i]=Vertex{{p.x,p.y,p.z},{t.x,t.y,t.z},{n.x,n.y,n.z},{m.x,m.y,m.z},
+                      {(q.u*us)*um,(q.v*vs)*vm}};
+    }
+}
+struct Range { std::size_t first,end; };
+inline Range Partition(std::size_t total,unsigned part) {
+    return {total*part/3,total*(part+1)/3};
+}
 // Only consecutive opaque faces using exactly the same material can share a
 // reservation. Keep short runs on the normal path so they can still coalesce.
 template<class Faces, class Matches, class Read, class Device, class Scene, class Info, class Mesh>
@@ -15,6 +42,8 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
     const std::size_t limit = std::min(mesh.Verts.size(), mesh.Normals.size());
     if (last >= limit) return 0;
     const std::size_t maxCount = std::min<std::size_t>(faces.size() - first, 2000);
+    // Fixed upper bound: 6000 vertices, 72 KiB on ARM, engine stack only.
+    PreparedVertex prepared[6000];
     std::size_t count = 0;
     for (; count < maxCount; ++count) {
         const auto& face = faces[first + count];
@@ -22,7 +51,9 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
         int k = 0;
         for (; k < 3; ++k) {
             float u=0, v=0;
-            if (read(face, k, u, v) >= limit - last) break;
+            const std::size_t index=read(face,k,u,v);
+            if(index>=limit-last) break;
+            prepared[count*3+k]={index,u,v};
         }
         if (k != 3) break;
     }
@@ -38,19 +69,25 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
     // heap operations between reserving it and filling the last vertex.
     using Vertex = std::remove_reference_t<decltype(*out)>;
     static_assert(sizeof(Vertex) == 14 * sizeof(float));
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto& face = faces[first + i];
-        for (int k = 0; k < 3; ++k) {
-            float u=0, v=0;
-            const std::size_t index = read(face, k, u, v);
-            const auto a = index + offsets[0], b = index + offsets[1];
-            const auto& p = mesh.Verts[a];
-            const auto& q = mesh.Verts[b];
-            const auto& n = mesh.Normals[a];
-            const auto& m = mesh.Normals[b];
-            *out++ = Vertex{{p.x,p.y,p.z}, {q.x,q.y,q.z}, {n.x,n.y,n.z}, {m.x,m.y,m.z},
-                            {(u * us) * um, (v * vs) * vm}};
-        }
+    const std::size_t total=count*3;
+    const std::size_t off0=offsets[0],off1=offsets[1];
+    auto fill=[&](int part) {
+        const auto range=Partition(total,unsigned(part));
+        Fill(out,prepared,mesh,range.first,range.end,off0,off1,us,vs,um,vm);
+    };
+#ifdef __vita__
+    static const bool parallel=VitaConfigInt("mesh_stream_workers",1)!=0;
+    static const unsigned threshold=unsigned(std::clamp(VitaConfigInt("mesh_stream_worker_min",384),128,2000));
+    // Alloc reserves ordinary malloc-backed recording-arena memory. Submit
+    // happens later on the engine thread. Join is mandatory before End.
+    if(parallel && count>=threshold && VitaJobs::Mode()>=2 &&
+       !VitaJobs::asyncActive && !VitaJobs::AnyLane()) {
+        struct Job { decltype(fill)* fn; } job{&fill};
+        VitaJobs::Run([](void* ctx,int part){(*static_cast<Job*>(ctx)->fn)(part);},&job,3);
+    } else
+#endif
+    {
+        fill(0);fill(1);fill(2);
     }
     device->NerfGpuEnd();
     return count;

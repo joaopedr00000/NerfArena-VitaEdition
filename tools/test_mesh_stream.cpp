@@ -36,12 +36,14 @@ int main(){
     int info=0;
     bool available=true;
     int offsets[]={0,3};
+    unsigned reads=0;
     auto emit=[&](std::size_t first) {
         return NerfStream::Emit(f,first,[](const Face& x){return x.material==7;},
-            [&](const Face& x,int k,float& u,float& v){return NerfStream::LodIndex(m,0,x,k,u,v);},
+            [&](const Face& x,int k,float& u,float& v){++reads;return NerfStream::LodIndex(m,0,x,k,u,v);},
             &d,&info,info,77,m,offsets,.534f,1.012f,available);
     };
     assert(emit(0)==2000 && d.out.size()==6000);
+    assert(reads==6000);
     assert(emit(2000)==10 && d.draws==2);
     f[16].material=3;
     f[8].Indices[0]=99;
@@ -67,5 +69,17 @@ int main(){
     assert(emit(0)==0);
     m.ReMapAnimVerts.clear();
     assert(emit(0)==8 && d.draws==5);
-    std::puts("Mesh stream matches legacy bytes, run limits and fallback paths passed");
+    // Three independent partitions reproduce serial payload exactly.
+    for(std::size_t count: {1u,2u,3u,127u,384u,2000u}) {
+        std::vector<NerfStream::PreparedVertex> input(count*3);
+        for(std::size_t i=0;i<input.size();++i) input[i]={i%3,float(i%257),float(i%113)};
+        std::vector<Vertex> serial(input.size()), split(input.size());
+        NerfStream::Fill(serial.data(),input.data(),m,0,input.size(),0,3,.534f,1.012f,.003f,.034f);
+        for(unsigned part: {2u,0u,1u}) {
+            auto range=NerfStream::Partition(input.size(),part);
+            NerfStream::Fill(split.data(),input.data(),m,range.first,range.end,0,3,.534f,1.012f,.003f,.034f);
+        }
+        assert(!std::memcmp(serial.data(),split.data(),serial.size()*sizeof(Vertex)));
+    }
+    std::puts("Mesh stream single index pass, byte-equivalent partitions, run limits and fallback paths passed");
 }
