@@ -4711,3 +4711,44 @@ replace(jobs,"        auto& s=lanes[lane];\n        s.ExecuteClaimed();",
 replace(rd,'            LogMessage(native);',
     '            native+=" overlap_claims="+std::to_string(VitaJobs::laneOverlapStarts.exchange(0));\n            LogMessage(native);')
 print("Native walking origin experiment: original default, local-position candidate and non-adopting parity mode. No worker actor access.")
+
+
+# Mailboxes are logical channels, not a permanent subsystem affinity.
+# The existing workers may claim either channel; prefer the idle worker
+# and let the other steal pending work. Bulk queue behavior stays intact.
+replace(jobs,"inline std::atomic<unsigned> laneWorker[Workers]{},laneMain[Workers]{};",
+    """inline std::atomic<unsigned> laneWorker[Workers]{},laneMain[Workers]{};
+    inline std::atomic<unsigned> laneCore[Workers][Workers]{};
+    inline std::atomic<bool> laneBusy[Workers]{};""")
+replace(jobs,"        (worker?laneWorker[lane]:laneMain[lane]).fetch_add(1,std::memory_order_relaxed);",
+    """        (worker?laneWorker[lane]:laneMain[lane]).fetch_add(1,std::memory_order_relaxed);
+        if(worker)laneCore[lane][worker-1].fetch_add(1,std::memory_order_relaxed);""")
+replace(jobs,"""            const auto lane=static_cast<Lane>(id);
+            if(lanes[lane].Claim())RunLaneClaimed(lane,id+1);""",
+    """            laneBusy[id].store(true,std::memory_order_release);
+            for(int pass=0;pass<Workers;++pass){
+                const auto lane=static_cast<Lane>((id+pass)%Workers);
+                if(lanes[lane].Claim())RunLaneClaimed(lane,id+1);
+            }
+            laneBusy[id].store(false,std::memory_order_release);""")
+replace(jobs,"        sceKernelSignalSema(semaphores[lane],1);\n        return true;",
+    """        const unsigned preferred=unsigned(lane);
+        const unsigned alternate=1u-preferred;
+        const unsigned wake=laneBusy[preferred].load(std::memory_order_acquire) &&
+            !laneBusy[alternate].load(std::memory_order_acquire)?alternate:preferred;
+        sceKernelSignalSema(semaphores[wake],1);
+        return true;""")
+replace(rd,'                    " main="+std::to_string(VitaJobs::laneMain[lane].exchange(0))+',
+    '''                    " main="+std::to_string(VitaJobs::laneMain[lane].exchange(0))+
+                    " core1="+std::to_string(VitaJobs::laneCore[lane][0].exchange(0))+
+                    " core2="+std::to_string(VitaJobs::laneCore[lane][1].exchange(0))+''')
+# Candidate failure in parity mode is evidence, not a gameplay failure.
+# The original routine remains the authority in mode 2.
+replace(walking,"    const bool candidate=ReachableWalkingImpl(anActor,true);\n    const bool original=ReachableWalkingImpl(anActor,false);",
+    """    bool candidate=false,failed=false;
+    try{candidate=ReachableWalkingImpl(anActor,true);}catch(...){failed=true;}
+    const bool original=ReachableWalkingImpl(anActor,false);""")
+replace(walking,"    ++checked;if(candidate!=original)++different;\n    if(candidate!=original || (checked&255u)==1)",
+    """    ++checked;if(failed || candidate!=original)++different;
+    if(failed || candidate!=original || (checked&255u)==1)""")
+print("Native lane dynamic worker choice and per-core accounting; walking comparison retains original on candidate failure.")
