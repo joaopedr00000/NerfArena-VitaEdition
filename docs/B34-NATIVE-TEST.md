@@ -1,0 +1,5 @@
+# B34 — private testing artifact, not a release
+
+Normal game, same title ID NERF00001, clean filename NerfArena-Vita.vpk, version 00.34. Native 960x544, original AI and bot count, GPU/VBO first, B33 memory travel and 1024-entry script lookup cache, VSync off, original launch option, no 30 FPS software cap. No release or merge.
+
+Native lanes enabled (route/world), two existing workers, dynamic claims, bounded semaphore wait intervals, serial fallback and per-worker overlap/join metrics. Experimental walking code included but default is original; use native_walk_origin=2 in render-B34.cfg for a separate diagnostic comparison (not FPS measurement), returns original. Set native_lanes=0 and restart for control. Compare fresh ABBA sessions as in LAB07-PROTOCOL.md. Send ux0:data/nerfvita/nerf-B34.log. Do not claim stable 30 FPS or CPU scaling from code alone. Resumable nav, complete reach/lighting snapshots, selective script recompilation and generalized workload scheduler are not implemented in this package. No automatic laboratory runner. CI success is not hardware validation.
