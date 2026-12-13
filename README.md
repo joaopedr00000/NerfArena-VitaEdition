@@ -4,6 +4,8 @@ A native PlayStation Vita port of **Nerf Arena Blast (1999)** by [João Pedro / 
 
 The game is already running natively on real PlayStation Vita hardware at **960 × 544**, achieving **near-stable 30 FPS during gameplay**, with occasional dips below 30 FPS observed in recent testing. Experimental benchmarks have approached **50 FPS**, thanks to multicore processing (Dynamic CPU Workload), GPU-assisted rendering and engine-level optimizations, including navigation and resource caching. Benchmark results do not represent sustained gameplay performance.
 
+The experimental B40 branch includes a [hardware profile, runtime changes and comparison procedure](docs/B40-VITA-RUNTIME.md) in Portuguese. The 60 FPS target still needs verification on a Vita.
+
 [Support development on Ko-fi](https://ko-fi.com/joaopedr00000)
 
 ## Credits and acknowledgements
