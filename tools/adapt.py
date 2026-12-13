@@ -4852,3 +4852,48 @@ assert "fps_lock=60" in cfg.read_text()
 assert "vsync=0" in cfg.read_text()
 assert "lab_autorun=" not in cfg.read_text()
 print("B34: normal test package, native lanes enabled, walking parity opt-in, no temporary FPS cap, no public release.")
+
+
+# Next normal test build: independent 60 FPS ceiling, VSync remains off.
+# This branch is source-only until the user authorizes compilation.
+# Preserve B34 gameplay and experimental settings; no other changes.
+(vita/"Nerf60Pacer.h").write_text(r'''#pragma once
+#include <cstdint>
+namespace Nerf60Pacer {
+// Round up: never intentionally start two game frames less than
+// 1/60 second apart. No catch-up burst after a missed deadline.
+inline constexpr uint64_t PeriodUs=16667;
+inline uint64_t Remaining(uint64_t previous,uint64_t now){
+    if(!previous || now<previous || now-previous>=PeriodUs)return 0;
+    return PeriodUs-(now-previous);
+}
+}
+''')
+replace(loop,'#include "NerfFrameMetrics.h"',
+    '#include "NerfFrameMetrics.h"\n#include "Nerf60Pacer.h"\n#include <psp2/kernel/threadmgr.h>')
+replace(loop,"uint64_t nerfReadBytes=0,nerfReadUs=0;",
+    '''// Pace at the start of the next frame, before frame accounting,
+        // CalcTimeElapsed and UpdateInput. No VBlank or swap wait is
+        // introduced by this limiter; do not sleep after reading input.
+        static uint64_t nerfPreviousFrameStart=0;
+        uint64_t nerfPaceNow=NerfFrameMetrics::Now();
+        while(const uint64_t remaining=Nerf60Pacer::Remaining(nerfPreviousFrameStart,nerfPaceNow)){
+            sceKernelDelayThread(static_cast<unsigned>(remaining));
+            nerfPaceNow=NerfFrameMetrics::Now();
+        }
+        nerfPreviousFrameStart=nerfPaceNow;
+        uint64_t nerfReadBytes=0,nerfReadUs=0;''')
+replace(test,'#include "NerfNativeLane.h"','#include "NerfNativeLane.h"\n#include "Nerf60Pacer.h"')
+replace(test,"    return 0;\n}",r'''    assert(Nerf60Pacer::Remaining(0,100)==0);
+    assert(Nerf60Pacer::Remaining(100,100)==16667);
+    assert(Nerf60Pacer::Remaining(100,10100)==6667);
+    assert(Nerf60Pacer::Remaining(100,16766)==1);
+    assert(Nerf60Pacer::Remaining(100,16767)==0);
+    assert(Nerf60Pacer::Remaining(100,40000)==0);
+    assert(Nerf60Pacer::Remaining(100,99)==0);
+    return 0;
+}''')
+assert "fps_lock=60" in cfg.read_text()
+assert "vsync=0" in cfg.read_text()
+assert "const int swapInterval = 0;" in rd.read_text()
+print("Next build: software 60 FPS maximum, pre-input pacing, no VSync, no catch-up bursts.")
