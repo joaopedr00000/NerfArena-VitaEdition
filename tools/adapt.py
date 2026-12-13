@@ -4403,9 +4403,8 @@ assert "lab_autorun=" not in cfg.read_text()
 print("B30: LAB05 small exact VBO trial, normal game, clean display name, no forced bots or clocks.")
 
 
-# B32 tester-only build: two promising LAB06 candidates, no lab code.
-# Keep normal gameplay, original bot AI and GPU pipeline. The 30 FPS
-# ceiling is specific to this branch, including menus and config overrides.
+# B33 normal test build: preserve the two LAB06 candidates, no lab code.
+# Keep normal gameplay, original bot AI and GPU pipeline.
 replace(fc,"nerfFastFunctions[256]","nerfFastFunctions[1024]")
 replace(fc,"VitaFuncKeyHash{}(key)&255","VitaFuncKeyHash{}(key)&1023")
 # Same owned file-cache release boundary as LAB06 MEM_TRAVEL.
@@ -4416,58 +4415,28 @@ replace(filecpp,'    NerfAssetPrefetch::Trim();',
     '''    NerfAssetPrefetch::Trim();
     NerfSessionLog::Write("MEM_TRAVEL","file_cache_before="+std::to_string(beforeFlush)+
         " file_cache_after="+std::to_string(FileImpl::slurpedNow),true);''')
-replace(cfg,"fps_lock=60","fps_lock=30")
-# Independent software cap before input polling, never waiting for
-# a display refresh. Preserve original --fps=60 launch option.
+# B33: remove the tester-only software pacer. Keep interval zero,
+# no VBlank pacing in the main renderer and original launch option.
 if re.search(r"(?m)^vsync=",cfg.read_text()):
     cfg.write_text(re.sub(r"(?m)^vsync=.*$","vsync=0",cfg.read_text()))
 else:
     cfg.write_text(cfg.read_text()+"vsync=0\n")
 replace(rd,"settings.fpsLock = settings.fpsLock == 30 ? 30 : 60;",
-    "settings.fpsLock = 30;\n\tsettings.vsync = false;")
+    "settings.fpsLock = 60;\n\tsettings.vsync = false;")
 replace(rd,"const int swapInterval = !settings.vsync ? 0 : (settings.fpsLock == 30 && statSurfaces > 0 ? 2 : 1);",
     "const int swapInterval = 0;")
-(vita/"Nerf30Pacer.h").write_text(r'''#pragma once
-#include <cstdint>
-namespace Nerf30Pacer {
-inline constexpr uint64_t PeriodUs=33334;
-inline uint64_t Remaining(uint64_t previous,uint64_t now){
-    if(!previous || now<previous || now-previous>=PeriodUs)return 0;
-    return PeriodUs-(now-previous);
-}
-}
-''')
-replace(loop,'#include "NerfFrameMetrics.h"','#include "NerfFrameMetrics.h"\n#include "Nerf30Pacer.h"\n#include <psp2/kernel/threadmgr.h>')
-replace(loop,"        float realTimeElapsed = CalcTimeElapsed();",
-    '''        static uint64_t previousFrameStart=0;
-        uint64_t paceNow=NerfFrameMetrics::Now();
-        // Delay before the game samples input, not after rendering it.
-        // No busy spin, catch-up bursts, VBlank waits or time dilation.
-        while(const uint64_t remaining=Nerf30Pacer::Remaining(previousFrameStart,paceNow)){
-            sceKernelDelayThread(static_cast<unsigned>(remaining));
-            paceNow=NerfFrameMetrics::Now();
-        }
-        previousFrameStart=paceNow;
-        float realTimeElapsed = CalcTimeElapsed();''')
-replace(test,'#include "NerfHudRefCache.h"','#include "NerfHudRefCache.h"\n#include "Nerf30Pacer.h"')
-replace(test,"    return 0;\n}",r'''    assert(Nerf30Pacer::Remaining(0,100)==0);
-    assert(Nerf30Pacer::Remaining(100,100)==33334);
-    assert(Nerf30Pacer::Remaining(100,20100)==13334);
-    assert(Nerf30Pacer::Remaining(100,33434)==0);
-    assert(Nerf30Pacer::Remaining(100,50100)==0);
-    assert(Nerf30Pacer::Remaining(100,99)==0);
-    return 0;
-}''')
 for p in (main,cfg_header,rd):
-    p.write_text(p.read_text().replace("render-B30.cfg","render-B32-30fps-novsync.cfg"))
-replace(main,"nerfvita B30: main started","nerfvita B32-30fps: main started")
-replace(main,"B30 profile: ux0:data/nerfvita/render-B32-30fps-novsync.cfg","B32-30fps profile: ux0:data/nerfvita/render-B32-30fps-novsync.cfg")
+    p.write_text(p.read_text().replace("render-B30.cfg","render-B33.cfg"))
+replace(main,"nerfvita B30: main started","nerfvita B33: main started")
+replace(main,"B30 profile: ux0:data/nerfvita/render-B33.cfg","B33 profile: ux0:data/nerfvita/render-B33.cfg")
 p=vita/"NerfSessionLog.h"
-p.write_text(p.read_text().replace("B30-SmallExactVBO","B32-30FPS-NoVSync-MemScript").replace("nerf-B30","nerf-B32-30fps-novsync"))
-main.write_text(main.read_text().replace("nerf-B30","nerf-B32-30fps-novsync"))
-replace(cmake,'"00.30"','"00.32"')
-assert 'fps_lock=30' in cfg.read_text()
+p.write_text(p.read_text().replace("B30-SmallExactVBO","B33-NoVSync-MemScript").replace("nerf-B30","nerf-B33"))
+main.write_text(main.read_text().replace("nerf-B30","nerf-B33"))
+replace(cmake,'"00.30"','"00.33"')
+assert 'fps_lock=60' in cfg.read_text()
+assert 'vsync=0' in cfg.read_text()
+assert not (vita/"Nerf30Pacer.h").exists()
 assert 'benchmark_bots=-1' in cfg.read_text()
 assert 'lab_autorun=' not in cfg.read_text()
 assert 'gpu_vbo_min_vertices=12' in cfg.read_text()
-print("B32 tester-only: 30 FPS software pacing, VSync off, 1024-entry VM front cache, whole-file cache release on travel.")
+print("B33: no tester-only software cap, VSync off, 1024-entry VM front cache, whole-file cache release on travel.")
