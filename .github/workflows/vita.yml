@@ -1,7 +1,7 @@
-name: B30 - native Vita experimental build
+name: B32-30FPS - native Vita experimental build
 on:
   push:
-    branches: [experimental/b30-performance]
+    branches: [experimental/b32-30fps-test]
     paths: ['tools/**', 'assets/livearea/**', '.github/workflows/vita.yml']
   workflow_dispatch:
 permissions:
@@ -28,6 +28,9 @@ jobs:
           bash tools/prepare.sh 2>&1 | tee work/prepare.log
           g++ -std=c++17 -Wall -Wextra -Werror work/flipendo/vita/NerfRouteSolverTest.cpp -o work/test_shared_routes
           work/test_shared_routes
+          grep -Fx 'fps_lock=30' work/flipendo/vita/render.cfg
+          grep -F 'const int swapInterval = 2;' work/flipendo/vita/VitaRenderDevice.cpp
+          grep -F 'nerfFastFunctions[1024]' work/flipendo/vita/VitaFuncCache.h
           grep -Fx 'hud_export_ref_cache=1' work/flipendo/vita/render.cfg
           grep -Fx 'gpu_vbo_min_vertices=12' work/flipendo/vita/render.cfg
           grep -Fx 'gpu_classic_mesh=1' work/flipendo/vita/render.cfg
@@ -69,21 +72,21 @@ jobs:
               echo "Vita ELF segment overlap with padding $pad; trying another alignment"
             done
             test "$built" = 1
-            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B30.elf \;
+            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B32-30FPS.elf \;
             test -s build/nerfvita.vpk
             cd build
             mv nerfvita.vpk NerfArena-Vita.vpk
             sha256sum NerfArena-Vita.vpk > NerfArena-Vita.vpk.sha256
-            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.30\" in z.read(\"sce_sys/param.sfo\"); import struct; s=z.read(\"sce_sys/param.sfo\"); k,d,n=struct.unpack_from(\"<III\",s,8); entries=[struct.unpack_from(\"<HHIII\",s,20+i*16) for i in range(n)]; a=[struct.unpack_from(\"<I\",s,d+e[4])[0] for e in entries if s[k+e[0]:].split(bytes([0]),1)[0]==b\"ATTRIBUTE2\"]; assert a==[12],a; assert b\"NERF00001\" in s; assert all(s[d+e[4]:d+e[4]+e[2]].rstrip(bytes([0]))==b\"Nerf Arena Blast\" for e in entries if s[k+e[0]:].split(bytes([0]),1)[0] in (b\"TITLE\",b\"STITLE\")); assert b\"Nerf Arena Blast B30\" not in s"
+            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.32\" in z.read(\"sce_sys/param.sfo\"); import struct; s=z.read(\"sce_sys/param.sfo\"); k,d,n=struct.unpack_from(\"<III\",s,8); entries=[struct.unpack_from(\"<HHIII\",s,20+i*16) for i in range(n)]; a=[struct.unpack_from(\"<I\",s,d+e[4])[0] for e in entries if s[k+e[0]:].split(bytes([0]),1)[0]==b\"ATTRIBUTE2\"]; assert a==[12],a; assert b\"NERF00001\" in s; assert all(s[d+e[4]:d+e[4]+e[2]].rstrip(bytes([0]))==b\"Nerf Arena Blast\" for e in entries if s[k+e[0]:].split(bytes([0]),1)[0] in (b\"TITLE\",b\"STITLE\")); assert b\"Nerf Arena Blast B32-30FPS\" not in s"
           ' 2>&1 | tee work/build.log
       - name: Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: B30-diagnostics
+          name: B32-30FPS-diagnostics
           path: |
             work/*.log
-            work/nerfvita-B30.elf
+            work/nerfvita-B32-30FPS.elf
             work/flipendo/vita/build/CMakeCache.txt
             work/flipendo/vita/build/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
@@ -91,7 +94,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: NerfArena-Vita-experimental
+          name: NerfArena-Vita-30FPS-test
           path: |
             work/flipendo/vita/build/NerfArena-Vita.vpk
             work/flipendo/vita/build/NerfArena-Vita.vpk.sha256
