@@ -57,12 +57,7 @@ def main(root):
     vita=root/"vita"
     engine=root/"src/engine/SurrealEngine"
     patch_clip(vita/"VitaClipBits.h")
-    # Font-owned, bounded caches retain the B41 invalidation rules.
-    font=engine/"Packages/Engine/Resources/UFont.h"
-    s=once(font.read_text(),"nerfTextSizes[32]","nerfTextSizes[128]")
-    if s.count("std::hash<std::string>{}(text)&31")!=2:
-        raise RuntimeError("unexpected font cache layout")
-    font.write_text(s.replace("std::hash<std::string>{}(text)&31","std::hash<std::string>{}(text)&127"))
+    # B41 already has 128 font measurement slots; only expand split-word cache.
     canvas=engine/"Render/RenderCanvas.cpp"
     s=once(canvas.read_text(),"static Words wordsCache[32];","static Words wordsCache[128];")
     s=once(s,"wordsCache[std::hash<std::string>{}(text)&31]","wordsCache[std::hash<std::string>{}(text)&127]")
