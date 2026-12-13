@@ -28,8 +28,11 @@ jobs:
           bash tools/prepare.sh 2>&1 | tee work/prepare.log
           g++ -std=c++17 -Wall -Wextra -Werror work/flipendo/vita/NerfRouteSolverTest.cpp -o work/test_shared_routes
           work/test_shared_routes
+          grep -Fx 'vsync=0' work/flipendo/vita/render.cfg
+          grep -F 'settings.vsync = false;' work/flipendo/vita/VitaRenderDevice.cpp
+          grep -F 'PeriodUs=33334' work/flipendo/vita/Nerf30Pacer.h
           grep -Fx 'fps_lock=30' work/flipendo/vita/render.cfg
-          grep -F 'const int swapInterval = 2;' work/flipendo/vita/VitaRenderDevice.cpp
+          grep -F 'const int swapInterval = 0;' work/flipendo/vita/VitaRenderDevice.cpp
           grep -F 'nerfFastFunctions[1024]' work/flipendo/vita/VitaFuncCache.h
           grep -Fx 'hud_export_ref_cache=1' work/flipendo/vita/render.cfg
           grep -Fx 'gpu_vbo_min_vertices=12' work/flipendo/vita/render.cfg
@@ -94,7 +97,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: NerfArena-Vita-30FPS-test
+          name: NerfArena-Vita-30FPS-NoVSync-test
           path: |
             work/flipendo/vita/build/NerfArena-Vita.vpk
             work/flipendo/vita/build/NerfArena-Vita.vpk.sha256
