@@ -9,6 +9,8 @@ for test in log_cleanup frame_window vm_dispatch collision_perf render_perf audi
     g++ "${flags[@]}" "tools/test_$test.cpp" -o "work/test_$test"
     "work/test_$test"
 done
+g++ "${flags[@]}" -I"$vita" tools/test_clip_rows.cpp -o work/test_clip_rows
+work/test_clip_rows
 # Isolate the production light cache from the platform logger and newlib.
 sed -e '/^#include "NerfCacheBudget.h"/d' -e '/^#include "NerfSessionLog.h"/d' "$vita/NerfLightCache.h" > work/NerfLightCache.h
 g++ "${flags[@]}" -Iwork tools/test_light_cache.cpp -o work/test_light_cache
