@@ -5046,6 +5046,7 @@ print("B35: stability-first normal test, 60 FPS software cap, bounded route scra
 #include "Packages/Engine/Resources/Level/UModel.h"
 #include <array>
 #include <cstring>
+#include <cmath>
 namespace NerfReachBatch {
 struct Stats {
     uint64_t scopes=0,batches=0,rays=0,used=0,blocked=0,
@@ -5169,7 +5170,7 @@ replace(trace,'#include "TraceTest.h"','#include "TraceTest.h"\n#include "NerfRe
 # Insert only after original dynamic mover / actor collision traversal.
 # Match exact ray input and level identity. In mode 2 independently
 # recompute and return the original static ray result.
-replace(trace,"        static const bool cacheOn=VitaConfigInt(\"nav_ray_cache\",1)!=0;",
+replace(trace,"static const bool cacheOn=VitaConfigInt(\"nav_ray_cache\",1)!=0;",
     '''        bool preparedHit=false;
         if(NerfReachBatch::Lookup(GetLevelInfo(),GetLevel()->Model,from,to,visibilityOnly,preparedHit)){
             if(NerfReachBatch::Mode()!=2)return preparedHit;
