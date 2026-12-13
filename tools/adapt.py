@@ -5032,3 +5032,191 @@ assert "native_lanes=0" in cfg.read_text()
 assert "native_walk_origin=0" in cfg.read_text()
 assert "benchmark_bots=-1" in cfg.read_text()
 print("B35: stability-first normal test, 60 FPS software cap, bounded route scratch, adaptive retention, overlay learning and route attribution.")
+
+
+# B36: attack endpoint collision work rather than the cheap graph solve.
+# Each scope lasts exactly one synchronous MarkReachableNavEndPoints.
+# Workers compute static BSP ray tests only; no script, actor state or
+# collision hash access. Dynamic checks and walking retain original order.
+(vita/"NerfReachBatch.h").write_text(r'''#pragma once
+#include "NerfFrameMetrics.h"
+#include "VitaJobs.h"
+#include "Collision/BottomLevel/TraceRayModel.h"
+#include "Packages/Engine/Actors/Info/ULevelInfo.h"
+#include "Packages/Engine/Resources/Level/UModel.h"
+#include <array>
+#include <cstring>
+namespace NerfReachBatch {
+struct Stats {
+    uint64_t scopes=0,batches=0,rays=0,used=0,blocked=0,
+        workerJobs=0,mainJobs=0,batchUs=0,mismatch=0,
+        sweepQueries=0,sweepHits=0;
+};
+inline Stats stats;
+struct Scope;
+inline Scope* active=nullptr;
+inline uint64_t nextId=0;
+inline int Mode(){static const int m=std::clamp(VitaConfigInt("reach_batch",1),0,2);return m;}
+inline bool MemoEnabled(){static const bool on=VitaConfigInt("reach_scope_sweeps",1)!=0;return on;}
+inline bool SamePoint(const vec3& a,const vec3& b){
+    const float av[]={a.x,a.y,a.z},bv[]={b.x,b.y,b.z};
+    return std::memcmp(av,bv,sizeof(av))==0;
+}
+struct Ray {
+    vec3 to{};
+    bool valid=false,hit=false;
+};
+struct Scope {
+    Scope* previous=active;
+    uint64_t id=0;
+    UActor* owner=nullptr;
+    UModel* model=nullptr;
+    vec3 from{};
+    std::array<Ray,16> rays{};
+    unsigned count=0;
+    explicit Scope(bool walking,UActor* o,UModel* m,const vec3& eye):owner(o),model(m),from(eye){
+        if(walking && !previous && owner && model && !model->Nodes.empty() &&
+           (Mode()!=0 || MemoEnabled())){
+            id=++nextId;active=this;++stats.scopes;
+        }
+    }
+    ~Scope(){if(active==this)active=previous;}
+    Scope(const Scope&)=delete;
+    Scope& operator=(const Scope&)=delete;
+    bool Add(const vec3& to){
+        if(count>=rays.size())return false;
+        rays[count++].to=to;
+        return true;
+    }
+    void Prepare(){
+        if(!id || !Mode() || count<8 || VitaJobs::asyncActive || VitaJobs::AnyLane()){
+            count=0;return;
+        }
+        const uint64_t start=NerfFrameMetrics::Now();
+        const unsigned w1=VitaJobs::executed[1].load(),w2=VitaJobs::executed[2].load();
+        const unsigned main=VitaJobs::executed[0].load();
+        // Coarse fixed three-way batch; no per-ray wake/join overhead.
+        auto work=[](void* ctx,int part){
+            auto& s=*static_cast<Scope*>(ctx);
+            for(unsigned i=s.count*unsigned(part)/3;i<s.count*unsigned(part+1)/3;++i){
+                auto& r=s.rays[i];
+                try{
+                    if(s.from==r.to){r.hit=false;r.valid=true;continue;}
+                    dvec3 origin=to_dvec3(s.from);
+                    dvec3 direction=to_dvec3(r.to)-origin;
+                    double tmax=length(direction);
+                    const double tmin=0.01f;
+                    if(!std::isfinite(tmax))continue;
+                    if(tmax<=tmin){r.hit=false;r.valid=true;continue;}
+                    direction/=tmax;tmax+=1.0f;
+                    TraceRayModel tracer;
+                    r.hit=tracer.TraceAnyHit(s.owner,s.model,origin,tmin,direction,tmax,false);
+                    r.valid=true;
+                }catch(...){r.valid=false;}
+            }
+        };
+        VitaJobs::Run(work,this,3);
+        ++stats.batches;stats.rays+=count;
+        stats.workerJobs+=unsigned(VitaJobs::executed[1].load()-w1)+unsigned(VitaJobs::executed[2].load()-w2);
+        stats.mainJobs+=unsigned(VitaJobs::executed[0].load()-main);
+        stats.batchUs+=NerfFrameMetrics::Now()-start;
+    }
+};
+inline uint64_t SweepScope(){return active && MemoEnabled()?active->id:0;}
+inline bool Lookup(UActor* owner,UModel* model,const vec3& from,const vec3& to,bool visibilityOnly,bool& hit){
+    const auto* s=active;
+    if(!s || visibilityOnly || s->owner!=owner || s->model!=model || !SamePoint(s->from,from))return false;
+    for(unsigned i=0;i<s->count;++i){
+        const auto& r=s->rays[i];
+        if(r.valid && SamePoint(r.to,to)){
+            hit=r.hit;++stats.used;if(hit)++stats.blocked;
+            return true;
+        }
+    }
+    return false;
+}
+}
+''')
+replace(pathfile,'#include "NerfRouteStage.h"','#include "NerfRouteStage.h"\n#include "NerfReachBatch.h"')
+# Existing incoming membership filter is already exact for this scan.
+# Capture only the first 16 plausible candidates in original order.
+# Later candidates and unsupported physics always use the old path.
+s=pathfile.read_text()
+a=s.index("bool UPawn::MarkReachableNavEndPoints()")
+b=s.index("UObject* UPawn::FindPathToward",a)
+body=s[a:b]
+old="    NerfIncomingIndex::Scope nerfIncomingScope(Level()->NavigationPointList(),XLevel()->ReachSpecs,CollisionRadius(),CollisionHeight(),bIsPlayer(),Physics()==PHYS_Walking);"
+assert body.count(old)==1
+body=body.replace(old,old+r'''
+    vec3 nerfEye=Location();nerfEye.z+=BaseEyeHeight();
+    NerfReachBatch::Scope reachBatch(Physics()==PHYS_Walking,Level(),XLevel()->Model,nerfEye);
+    if(reachBatch.id && NerfReachBatch::Mode()){
+        unsigned scanned=0;
+        for(auto* n=Level()->NavigationPointList();n && scanned<8192;n=n->nextNavigationPoint(),++scanned){
+            if(n->bPlayerOnly() && !bIsPlayer())continue;
+            const vec3 d=n->Location()-Location();
+            if(dot(d,d)>1000.0f*1000.0f)continue;
+            bool possible=false;
+            if(NerfIncomingIndex::Lookup(n,Level()->NavigationPointList(),XLevel()->ReachSpecs,
+                CollisionRadius(),CollisionHeight(),bIsPlayer(),possible) && !possible)continue;
+            if(!reachBatch.Add(n->Location()))break;
+        }
+        reachBatch.Prepare();
+    }
+''')
+pathfile.write_text(s[:a]+body+s[b:])
+replace(trace,'#include "TraceTest.h"','#include "TraceTest.h"\n#include "NerfReachBatch.h"')
+# Insert only after original dynamic mover / actor collision traversal.
+# Match exact ray input and level identity. In mode 2 independently
+# recompute and return the original static ray result.
+replace(trace,"        static const bool cacheOn=VitaConfigInt(\"nav_ray_cache\",1)!=0;",
+    '''        bool preparedHit=false;
+        if(NerfReachBatch::Lookup(GetLevelInfo(),GetLevel()->Model,from,to,visibilityOnly,preparedHit)){
+            if(NerfReachBatch::Mode()!=2)return preparedHit;
+            const bool original=tracemodel.TraceAnyHit(GetLevelInfo(),GetLevel()->Model,origin,tmin,direction,tmax,visibilityOnly);
+            if(original!=preparedHit)++NerfReachBatch::stats.mismatch;
+            return original;
+        }
+        static const bool cacheOn=VitaConfigInt("nav_ray_cache",1)!=0;''')
+# Exact static sweep reuse within the same endpoint scan only. A common
+# initial step-up sweep is identical across many candidate walking tests.
+# Do not reuse dynamic collision results, or reuse entries across scans.
+replace(trace,"        int epoch=-1;\n        uint32_t key[9]{};",
+    "        int epoch=-1;\n        uint64_t scan=0;\n        uint32_t key[9]{};")
+replace(trace,"    if(useCache && traceWorld && world.model && (radius!=0.0f || height!=0.0f) && NerfNavDetail::Active()) {",
+    """    const uint64_t scopeId=NerfReachBatch::SweepScope();
+    if(useCache && traceWorld && world.model && (radius!=0.0f || height!=0.0f) && scopeId) {
+        ++NerfReachBatch::stats.sweepQueries;""")
+replace(trace,"cacheHit=entry->epoch==vitaLevelEpoch && entry->model==world.model && entry->owner==world.owner &&",
+    "cacheHit=entry->scan==scopeId && entry->epoch==vitaLevelEpoch && entry->model==world.model && entry->owner==world.owner &&")
+replace(trace,"if(cacheHit){world.hits=entry->hits;++NerfNavDetail::counts.staticHits;}",
+    "if(cacheHit){world.hits=entry->hits;++NerfReachBatch::stats.sweepHits;}")
+replace(trace,"entry->model=world.model;entry->owner=world.owner;entry->epoch=vitaLevelEpoch;",
+    "entry->model=world.model;entry->owner=world.owner;entry->epoch=vitaLevelEpoch;entry->scan=scopeId;")
+replace(cfg,"nav_world_cache_slots=2048","nav_world_cache_slots=256")
+cfg.write_text(cfg.read_text()+"reach_batch=1\nreach_scope_sweeps=1\n")
+replace(rd,'#include "NerfRouteStage.h"','#include "NerfRouteStage.h"\n#include "NerfReachBatch.h"')
+replace(rd,"            const auto rs=NerfRouteStage::stats;",
+    '''            const auto reachStats=NerfReachBatch::stats;
+            NerfReachBatch::stats={};
+            LogMessage("REACH_BATCH scopes="+std::to_string(reachStats.scopes)+
+                " batches="+std::to_string(reachStats.batches)+" rays="+std::to_string(reachStats.rays)+
+                " used="+std::to_string(reachStats.used)+" blocked="+std::to_string(reachStats.blocked)+
+                " worker_jobs="+std::to_string(reachStats.workerJobs)+" main_jobs="+std::to_string(reachStats.mainJobs)+
+                " batch_us="+std::to_string(reachStats.batchUs)+" mismatch="+std::to_string(reachStats.mismatch)+
+                " sweep_queries="+std::to_string(reachStats.sweepQueries)+" sweep_hits="+std::to_string(reachStats.sweepHits));
+            const auto rs=NerfRouteStage::stats;''')
+# Give this trial its own settings and log; never change B35 or main.
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B35.cfg","render-B36.cfg"))
+replace(main,"nerfvita B35: main started","nerfvita B36: main started")
+replace(main,"B35 profile: ux0:data/nerfvita/render-B36.cfg","B36 profile: ux0:data/nerfvita/render-B36.cfg")
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("B35-Stability","B36-EndpointBatch").replace("nerf-B35","nerf-B36"))
+main.write_text(main.read_text().replace("nerf-B35","nerf-B36"))
+replace(cmake,'"00.35"','"00.36"')
+assert "native_lanes=0" in cfg.read_text()
+assert "native_walk_origin=0" in cfg.read_text()
+assert "reach_batch=1" in cfg.read_text()
+assert "reach_scope_sweeps=1" in cfg.read_text()
+print("B36: bounded endpoint BSP ray batches and exact within-scan static sweep reuse; dynamic physics unchanged, no public release.")
