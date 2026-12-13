@@ -4830,3 +4830,25 @@ replace(test,"    return 0;\n}",r'''    NerfNativeLane::WorkerOverlap overlap;
     return 0;
 }''')
 print("LAB07 source prep: native lanes default off; worker-only overlap, blocked/fallback join accounting, effective mode logging.")
+
+
+# B34 normal experimental test package: activate only native lanes.
+# Keep walking candidate available for opt-in parity, original by default.
+# Do not turn unimplemented snapshot/time-cap/VM work into release claims.
+replace(cfg,"native_lanes=0","native_lanes=1")
+replace(jobs,'VitaConfigInt("native_lanes",0)','VitaConfigInt("native_lanes",1)')
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B33.cfg","render-B34.cfg"))
+replace(main,"nerfvita B33: main started","nerfvita B34: main started")
+replace(main,"B33 profile: ux0:data/nerfvita/render-B34.cfg","B34 profile: ux0:data/nerfvita/render-B34.cfg")
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("B33-NoVSync-MemScript","B34-NativeLanes").replace("nerf-B33","nerf-B34"))
+main.write_text(main.read_text().replace("nerf-B33","nerf-B34"))
+replace(cmake,'"00.33"','"00.34"')
+assert "native_lanes=1" in cfg.read_text()
+assert "native_walk_origin=0" in cfg.read_text()
+assert "benchmark_bots=-1" in cfg.read_text()
+assert "fps_lock=60" in cfg.read_text()
+assert "vsync=0" in cfg.read_text()
+assert "lab_autorun=" not in cfg.read_text()
+print("B34: normal test package, native lanes enabled, walking parity opt-in, no temporary FPS cap, no public release.")
