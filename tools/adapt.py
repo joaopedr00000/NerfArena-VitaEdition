@@ -4752,3 +4752,81 @@ replace(walking,"    ++checked;if(candidate!=original)++different;\n    if(candi
     """    ++checked;if(failed || candidate!=original)++different;
     if(failed || candidate!=original || (checked&255u)==1)""")
 print("Native lane dynamic worker choice and per-core accounting; walking comparison retains original on candidate failure.")
+
+
+# LAB07 preparation (source-only): distinguish simultaneous worker jobs
+# from main-thread fallback, and split blocking wait from useful work.
+# Do not promote lanes to the normal default before the A/B gate.
+replace(cfg,"native_lanes=1","native_lanes=0")
+replace(jobs,'VitaConfigInt("native_lanes",1)','VitaConfigInt("native_lanes",0)')
+p=vita/"NerfNativeLane.h"
+replace(p,"    void ExecuteClaimed(){",
+    """    template<class Before,class After>
+    void ExecuteClaimed(Before before,After after){""")
+replace(p,"        fn(context,0);\n        state.store(Done,std::memory_order_release);",
+    """        before();
+        fn(context,0);
+        after();
+        state.store(Done,std::memory_order_release);""")
+replace(p,"    bool Retire(){",
+    """    void ExecuteClaimed(){ExecuteClaimed([](){},[](){});}
+    bool Retire(){""")
+# The worker mask describes callbacks in flight, not CPU residency.
+# Only the two pool workers set bits; main-thread help never counts.
+replace(p,"enum State : unsigned { Idle, Pending, Running, Done };",
+    r'''enum State : unsigned { Idle, Pending, Running, Done };
+struct WorkerOverlap {
+    std::atomic<unsigned> mask{0},starts{0};
+    void Enter(unsigned worker){
+        const unsigned bit=1u<<worker;
+        const unsigned old=mask.fetch_or(bit,std::memory_order_acq_rel);
+        if(old & (3u^bit))starts.fetch_add(1,std::memory_order_relaxed);
+    }
+    void Leave(unsigned worker){mask.fetch_and(~(1u<<worker),std::memory_order_acq_rel);}
+};''')
+replace(jobs,"inline std::atomic<unsigned> laneOverlapStarts{0};",
+    """inline NerfNativeLane::WorkerOverlap workerOverlap;
+    inline unsigned laneBlockedUs[Workers]{},laneFallbackUs[Workers]{};""")
+replace(jobs,'''        if(worker && lanes[1-unsigned(lane)].state.load(std::memory_order_acquire)==NerfNativeLane::Running)
+            laneOverlapStarts.fetch_add(1,std::memory_order_relaxed);
+        s.ExecuteClaimed();''',
+    '''        s.ExecuteClaimed(
+            [&](){if(worker)workerOverlap.Enter(unsigned(worker-1));},
+            [&](){if(worker)workerOverlap.Leave(unsigned(worker-1));});''')
+replace(jobs,"        if(s.Claim())RunLaneClaimed(lane,0);\n        while(!s.Ready()){",
+    """        if(s.Claim()){
+            const uint64_t fallbackStart=sceKernelGetProcessTimeWide();
+            RunLaneClaimed(lane,0);
+            laneFallbackUs[lane]+=unsigned(sceKernelGetProcessTimeWide()-fallbackStart);
+        }
+        const bool mustWait=!s.Ready();
+        const uint64_t waitStart=mustWait?sceKernelGetProcessTimeWide():0;
+        while(!s.Ready()){""")
+replace(jobs,"        s.Retire();\n        laneWaitUs[lane]",
+    """        if(mustWait)laneBlockedUs[lane]+=unsigned(sceKernelGetProcessTimeWide()-waitStart);
+        s.Retire();
+        laneWaitUs[lane]""")
+replace(rd,'            std::string native="NATIVE_LANES";',
+    '''            std::string native="NATIVE_LANES enabled="+std::to_string(VitaJobs::NativeLanes())+
+                " walk_mode="+std::to_string(VitaConfigInt("native_walk_origin",0));''')
+replace(rd,'                    " join_us="+std::to_string(VitaJobs::laneWaitUs[lane]);',
+    '''                    " join_us="+std::to_string(VitaJobs::laneWaitUs[lane])+
+                    " blocked_us="+std::to_string(VitaJobs::laneBlockedUs[lane])+
+                    " fallback_us="+std::to_string(VitaJobs::laneFallbackUs[lane]);''')
+replace(rd,"                VitaJobs::laneSubmitted[lane]=VitaJobs::laneWaitUs[lane]=0;",
+    """                VitaJobs::laneSubmitted[lane]=VitaJobs::laneWaitUs[lane]=0;
+                VitaJobs::laneBlockedUs[lane]=VitaJobs::laneFallbackUs[lane]=0;""")
+replace(rd,'native+=" overlap_claims="+std::to_string(VitaJobs::laneOverlapStarts.exchange(0));',
+    'native+=" worker_overlap_starts="+std::to_string(VitaJobs::workerOverlap.starts.exchange(0));')
+replace(test,"    return 0;\n}",r'''    NerfNativeLane::WorkerOverlap overlap;
+    overlap.Enter(0);assert(overlap.starts.load()==0);
+    overlap.Enter(1);assert(overlap.starts.load()==1 && overlap.mask.load()==3);
+    overlap.Leave(0);overlap.Leave(1);
+    overlap.Enter(1);overlap.Leave(1);
+    assert(overlap.starts.load()==1 && overlap.mask.load()==0);
+    overlap.Enter(1);overlap.Enter(0);
+    assert(overlap.starts.load()==2);
+    overlap.Leave(0);overlap.Leave(1);
+    return 0;
+}''')
+print("LAB07 source prep: native lanes default off; worker-only overlap, blocked/fallback join accounting, effective mode logging.")
