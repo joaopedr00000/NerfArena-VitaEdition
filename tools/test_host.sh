@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Run after prepare.sh, using the real generated VitaJobs scheduler.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+vita=work/flipendo/vita
+flags=(-std=c++17 -O2 -Wall -Wextra -Werror)
+for test in log_cleanup frame_window vm_dispatch collision_perf render_perf audio_perf; do
+    echo "Checking $test"
+    g++ "${flags[@]}" "tools/test_$test.cpp" -o "work/test_$test"
+    "work/test_$test"
+done
+# Compare the generated BSP kernels on a small, deterministic host model.
+engine=work/flipendo/src/engine/SurrealEngine
+g++ -std=c++20 -O2 -Itools/host -I"$engine" -I"$vita" tools/test_bsp.cpp \
+    "$engine"/Collision/BottomLevel/{TraceAABBModel,TraceRayModel,OverlapAABBModel}.cpp -o work/test_bsp
+work/test_bsp
+g++ "${flags[@]}" "$vita/NerfRouteSolverTest.cpp" -o work/test_shared_routes
+work/test_shared_routes
+g++ "${flags[@]}" -pthread -D__vita__ -Itools/host -I"$vita" tools/test_worker_pool.cpp -o work/test_worker_pool
+for lanes in 0 1; do
+    for coalesce in 0 1; do
+        for sleep in 0 1; do
+            RCFG_native_lanes=$lanes RCFG_job_coalesce=$coalesce RCFG_job_sleep=$sleep \
+                RCFG_job_timing=$((1-sleep)) timeout 30s work/test_worker_pool
+        done
+    done
+done
+python3 -m unittest discover -s lab -p 'test_frame_budget.py' -v

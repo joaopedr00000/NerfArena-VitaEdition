@@ -44,6 +44,10 @@ for line in Path(sys.argv[1]).read_text().splitlines():
 PY
 python3 "$ROOT/tools/adapt.py" "$WORK/flipendo"
 python3 "$ROOT/tools/cortex_a9.py" "$WORK/flipendo"
+patch --batch --fuzz=0 -p1 -d "$WORK/flipendo" < "$ROOT/tools/worker_pool.patch"
+for pass in vm_perf collision_perf render_perf audio_perf frame_perf; do
+  python3 "$ROOT/tools/$pass.py" "$WORK/flipendo"
+done
 
 # Replace upstream branding with the user-provided Nerf artwork.
 python3 "$ROOT/tools/make_nerf_livearea.py" "$ROOT/assets/livearea" "$WORK/flipendo/vita/sce_sys"

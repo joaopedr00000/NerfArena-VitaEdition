@@ -1,8 +1,8 @@
-name: B38 - native Vita experimental build
+name: B39 - native Vita experimental build
 on:
   push:
-    branches: [experimental/b38-cortex-a9]
-    paths: ['tools/**', 'assets/livearea/**', '.github/workflows/vita.yml']
+    branches: [experimental/b39-frame-budget]
+    paths: ['tools/**', 'lab/frame_budget.py', 'lab/test_frame_budget.py', 'assets/livearea/**', '.github/workflows/vita.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,13 +21,21 @@ jobs:
         run: |
           mkdir -p work
           set -o pipefail
-          g++ -std=c++17 -Wall -Wextra -Werror tools/test_log_cleanup.cpp -o work/test_log_cleanup
-          work/test_log_cleanup
-          python3 -m py_compile tools/adapt.py tools/cortex_a9.py
+          python3 -m py_compile tools/*.py
           bash -n tools/prepare.sh
+          bash -n tools/test_host.sh
           bash tools/prepare.sh 2>&1 | tee work/prepare.log
-          g++ -std=c++17 -Wall -Wextra -Werror work/flipendo/vita/NerfRouteSolverTest.cpp -o work/test_shared_routes
-          work/test_shared_routes
+      - name: Check worker synchronization, gameplay helpers and frame metrics
+        run: |
+          set -o pipefail
+          bash tools/test_host.sh 2>&1 | tee work/host-tests.log
+          vita=work/flipendo/vita
+          for setting in job_coalesce=1 job_sleep=1 job_timing=0 actor_compact=1 vm_dispatch_cache=1 collision_compact=1 nav_incoming_hash=1 render_fast=1 render_scale=100 lab_metrics=1; do
+            grep -Fx "$setting" "$vita/render.cfg"
+          done
+          grep -F 'render-B39.cfg' "$vita/VitaConfig.h"
+          grep -F 'FRAME_BUDGET' "$vita/NerfFrameMetrics.h"
+          grep -F "commit=$GITHUB_SHA" "$vita/NerfSessionLog.h"
           grep -Fx 'reach_batch=1' work/flipendo/vita/render.cfg
           grep -Fx 'reach_scope_sweeps=1' work/flipendo/vita/render.cfg
           grep -F 'REACH_BATCH scopes=' work/flipendo/vita/VitaRenderDevice.cpp
@@ -67,7 +75,7 @@ jobs:
             git -C /tmp/nerf-vitagl fetch --depth=1 https://github.com/Rinnegatamante/vitaGL.git ee075319f1a3220db2fd12f67ff69591e7db2ccc
             git -C /tmp/nerf-vitagl checkout --detach FETCH_HEAD
             test "$(git -C /tmp/nerf-vitagl rev-parse HEAD)" = ee075319f1a3220db2fd12f67ff69591e7db2ccc
-            make -C /tmp/nerf-vitagl -j2 NO_DEBUG=1 HAVE_SHADER_CACHE=1 HAVE_VERTEX_LAYOUT_CACHE=1 HAVE_WVP_ON_GPU=1 install
+            make -C /tmp/nerf-vitagl -j4 NO_DEBUG=1 HAVE_SHADER_CACHE=1 HAVE_VERTEX_LAYOUT_CACHE=1 HAVE_WVP_ON_GPU=1 install
             arm-vita-eabi-g++ --version
             arm-vita-eabi-pkg-config --static --libs sdl2 openal libopenmpt
             cd work/flipendo/vita
@@ -80,7 +88,7 @@ jobs:
             built=0
             for pad in 40960 16384 24576 32768; do
               cmake -S . -B build -DVITA_TEXT_PAD_BYTES="$pad"
-              if cmake --build build -j2 2>&1 | tee /workspace/work/elf-attempt-$pad.log; then
+              if cmake --build build -j4 2>&1 | tee /workspace/work/elf-attempt-$pad.log; then
                 built=1
                 break
               fi
@@ -90,21 +98,21 @@ jobs:
               echo "Vita ELF segment overlap with padding $pad; trying another alignment"
             done
             test "$built" = 1
-            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B38.elf \;
+            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B39.elf \;
             test -s build/nerfvita.vpk
             cd build
             mv nerfvita.vpk NerfArena-Vita.vpk
             sha256sum NerfArena-Vita.vpk > NerfArena-Vita.vpk.sha256
-            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.38\" in z.read(\"sce_sys/param.sfo\"); import struct; s=z.read(\"sce_sys/param.sfo\"); k,d,n=struct.unpack_from(\"<III\",s,8); entries=[struct.unpack_from(\"<HHIII\",s,20+i*16) for i in range(n)]; a=[struct.unpack_from(\"<I\",s,d+e[4])[0] for e in entries if s[k+e[0]:].split(bytes([0]),1)[0]==b\"ATTRIBUTE2\"]; assert a==[12],a; assert b\"NERF00001\" in s; assert all(s[d+e[4]:d+e[4]+e[2]].rstrip(bytes([0]))==b\"Nerf Arena Blast\" for e in entries if s[k+e[0]:].split(bytes([0]),1)[0] in (b\"TITLE\",b\"STITLE\")); assert b\"Nerf Arena Blast B38\" not in s"
+            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.39\" in z.read(\"sce_sys/param.sfo\"); import struct; s=z.read(\"sce_sys/param.sfo\"); k,d,n=struct.unpack_from(\"<III\",s,8); entries=[struct.unpack_from(\"<HHIII\",s,20+i*16) for i in range(n)]; a=[struct.unpack_from(\"<I\",s,d+e[4])[0] for e in entries if s[k+e[0]:].split(bytes([0]),1)[0]==b\"ATTRIBUTE2\"]; assert a==[12],a; assert b\"NERF00001\" in s; assert all(s[d+e[4]:d+e[4]+e[2]].rstrip(bytes([0]))==b\"Nerf Arena Blast\" for e in entries if s[k+e[0]:].split(bytes([0]),1)[0] in (b\"TITLE\",b\"STITLE\")); assert b\"Nerf Arena Blast B39\" not in s"
           ' 2>&1 | tee work/build.log
       - name: Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: B38-diagnostics
+          name: B39-diagnostics
           path: |
             work/*.log
-            work/nerfvita-B38.elf
+            work/nerfvita-B39.elf
             work/flipendo/vita/build/CMakeCache.txt
             work/flipendo/vita/build/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
@@ -112,11 +120,13 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: NerfArena-Vita-CortexA9-test
+          name: NerfArena-Vita-B39-test
           path: |
             work/flipendo/vita/build/NerfArena-Vita.vpk
             work/flipendo/vita/build/NerfArena-Vita.vpk.sha256
-            tools/prepare.sh
-            tools/adapt.py
-            tools/cortex_a9.py
+            tools/
+            !tools/**/__pycache__/**
+            lab/frame_budget.py
+            lab/test_frame_budget.py
+            assets/livearea/
           if-no-files-found: error

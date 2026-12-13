@@ -1,0 +1,186 @@
+diff --git a/vita/VitaJobs.h b/vita/VitaJobs.h
+index 2574538..047ceca 100644
+--- a/vita/VitaJobs.h
++++ b/vita/VitaJobs.h
+@@ -24,7 +24,6 @@ namespace VitaJobs
+ 	{
+ 		Fn fn = nullptr;
+ 		void* context = nullptr;
+-		std::atomic<int> count{ 0 };
+ 		std::atomic<int> published{ 0 };   // indices below this are ready (a streamed run publishes them one by one)
+ 		std::atomic<int> next{ 0 };
+ 		std::atomic<int> done{ 0 };
+@@ -54,6 +53,49 @@ inline bool started = false;
+     inline NerfNativeLane::WorkerOverlap workerOverlap;
+     inline unsigned laneBlockedUs[Workers]{},laneFallbackUs[Workers]{};
+     inline bool NativeLanes(){static const bool on=VitaConfigInt("native_lanes",0)!=0;return on;}
++    // The engine is the only publisher. A worker consumes its wake before
++    // scanning the queue, so any new publication can always wake it again.
++    inline bool coalesce = true, checkLanes = false, timeJobs = false;
++    inline std::atomic<bool> wakePending[Workers]{};
++    inline unsigned streamWorker = 0;
++    inline unsigned wakeSignals = 0, wakesSaved = 0, parked = 0, parkUs = 0;
++    inline SceUID batchDone = -1;
++    inline std::atomic<bool> waiting{false};
++    inline void Wake(unsigned id)
++    {
++        if (coalesce && wakePending[id].exchange(true, std::memory_order_acq_rel))
++        {
++            ++wakesSaved;
++            return;
++        }
++        ++wakeSignals;
++        if (sceKernelSignalSema(semaphores[id], 1) < 0 && coalesce)
++            wakePending[id].store(false, std::memory_order_release);
++    }
++
++    inline void JoinBatch(int count)
++    {
++        // Briefly poll for short jobs. Don't spend a core spinning while
++        // waiting for a long callback or a preempted worker. Never abandon
++        // the caller's context: shared.done is the only completion test.
++        for (int i = 0; i < 256; ++i)
++            if (shared.done.load(std::memory_order_acquire) >= count) return;
++        if (batchDone < 0)
++        {
++            while (shared.done.load(std::memory_order_acquire) < count) {}
++            return;
++        }
++        const uint64_t begin = sceKernelGetProcessTimeWide();
++        ++parked;
++        waiting.store(true);
++        while (shared.done.load() < count)
++        {
++            SceUInt timeout = 1000;
++            sceKernelWaitSema(batchDone, 1, &timeout);
++        }
++        waiting.store(false);
++        parkUs += unsigned(sceKernelGetProcessTimeWide() - begin);
++    }
+     inline bool AnyLane(){return lanes[0].Active() || lanes[1].Active();}
+     inline bool LaneFree(Lane lane){return !lanes[lane].Active();}
+     inline void RunLaneClaimed(Lane lane,int worker){
+@@ -80,10 +122,9 @@ inline bool started = false;
+ 				break;
+ 			if (!shared.next.compare_exchange_weak(i, i + 1))
+ 				continue;
+-			static const bool timing=VitaConfigInt("job_timing",1)!=0;
+-            const uint64_t begin=timing?sceKernelGetProcessTimeWide():0;
++            const uint64_t begin=timeJobs?sceKernelGetProcessTimeWide():0;
+             shared.fn(shared.context,i);
+-            if(timing) workUs[worker].fetch_add(unsigned(sceKernelGetProcessTimeWide()-begin),std::memory_order_relaxed);
++            if(timeJobs) workUs[worker].fetch_add(unsigned(sceKernelGetProcessTimeWide()-begin),std::memory_order_relaxed);
+             executed[worker].fetch_add(1,std::memory_order_relaxed);
+ 			shared.done.fetch_add(1);
+ 		}
+@@ -96,16 +137,21 @@ inline bool started = false;
+ 		{
+ 			if (sceKernelWaitSema(semaphores[id], 1, nullptr) < 0)
+ 				return 0;
+-			// Single-task lane first, then the existing shared numeric batch.
+-            laneBusy[id].store(true,std::memory_order_release);
+-            for(int pass=0;pass<Workers;++pass){
+-                const auto lane=static_cast<Lane>((id+pass)%Workers);
+-                if(lanes[lane].Claim())RunLaneClaimed(lane,id+1);
++            if (coalesce) wakePending[id].exchange(false, std::memory_order_acq_rel);
++            if (checkLanes) {
++                laneBusy[id].store(true,std::memory_order_release);
++                for(int pass=0;pass<Workers;++pass){
++                    const auto lane=static_cast<Lane>((id+pass)%Workers);
++                    if(lanes[lane].Claim())RunLaneClaimed(lane,id+1);
++                }
++                laneBusy[id].store(false,std::memory_order_release);
+             }
+-            laneBusy[id].store(false,std::memory_order_release);
+             shared.inside.fetch_add(1);
+             Work(id + 1);
+ 			shared.inside.fetch_sub(1);
++            // After leaving Work(), even a stale wake is harmless. The
++            // producer rechecks done after arming and after every wake.
++            if (waiting.load()) sceKernelSignalSema(batchDone, 1);
+ 		}
+ 		return 0;
+ 	}
+@@ -114,6 +160,11 @@ inline bool started = false;
+ 	{
+ 		if (started || failed)
+ 			return started;
++        coalesce = VitaConfigInt("job_coalesce", 1) != 0;
++        checkLanes = NativeLanes();
++        timeJobs = VitaConfigInt("job_timing", 0) != 0;
++        if (VitaConfigInt("job_sleep", 1))
++            batchDone = sceKernelCreateSema("nerf_batch_done", 0, 0, 1, nullptr);
+ 		const int priority = std::clamp(VitaConfigInt("engine_priority", 96), 64, 191);
+ 		const int cores[Workers] = { SCE_KERNEL_CPU_MASK_USER_1, SCE_KERNEL_CPU_MASK_USER_2 };
+ 		for (int i = 0; i < Workers; i++)
+@@ -150,7 +201,7 @@ inline bool started = false;
+         const unsigned alternate=1u-preferred;
+         const unsigned wake=laneBusy[preferred].load(std::memory_order_acquire) &&
+             !laneBusy[alternate].load(std::memory_order_acquire)?alternate:preferred;
+-        sceKernelSignalSema(semaphores[wake],1);
++        Wake(wake);
+         return true;
+     }
+     inline void FinishLane(Lane lane){
+@@ -182,9 +233,7 @@ inline bool started = false;
+ 		if (!asyncActive)
+ 			return;
+ 		Work();
+-		while (shared.done.load() < asyncCount)
+-		{
+-		}
++        JoinBatch(asyncCount);
+ 		asyncActive = false;
+ 	}
+ 
+@@ -193,18 +242,17 @@ inline bool started = false;
+ 		// A worker woken late by the last run must not take an index of this one: while the run is set up, every index it
+ 		// could get is past any count. Then wait for the workers still in the last run's Work().
+ 		shared.next.store(1 << 30);
+-		while (shared.inside.load() != 0)
+-		{
+-		}
++        unsigned spins = 0;
++        while (shared.inside.load() != 0)
++            if (batchDone >= 0 && ++spins > 256) sceKernelDelayThread(50);
+ 		shared.fn = fn;
+ 		shared.context = context;
+ 		shared.done.store(0);
+-		shared.count.store(count);
+ 		shared.published.store(count);
+ 		shared.next.store(0);
+         if(count>0) {
+             const unsigned first=dispatches.fetch_add(1,std::memory_order_relaxed)%Workers;
+-            for(int i=0;i<std::min(count,int(Workers));++i) sceKernelSignalSema(semaphores[(first+i)%Workers],1);
++            for(int i=0;i<std::min(count,int(Workers));++i) Wake((first+i)%Workers);
+         }
+ 	}
+ 
+@@ -236,11 +284,13 @@ inline bool started = false;
+ 
+ 	inline void Publish(int count)
+ 	{
+-		shared.count.store(count);
+ 		shared.published.store(count);
++        const int added = count - asyncCount;
+ 		asyncCount = count;
+-		for (int i = 0; i < Workers; i++)
+-			sceKernelSignalSema(semaphores[i], 1);
++        // A streamed mesh normally publishes just one additional job.
++        // Either worker still drains all indices already published.
++        const int wakeCount = coalesce ? std::min(added, int(Workers)) : int(Workers);
++        for (int i = 0; i < wakeCount; ++i) Wake(streamWorker++ % Workers);
+ 	}
+ 
+ 	inline void Run(Fn fn, void* context, int count)
+@@ -257,9 +307,7 @@ inline bool started = false;
+ 
+ 		Launch(fn, context, count);
+ 		Work();
+-		while (shared.done.load() < count)
+-		{
+-		}
++        JoinBatch(count);
+ 	}
+ }
+ #endif
