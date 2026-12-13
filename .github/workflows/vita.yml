@@ -1,7 +1,7 @@
-name: B43 - native Vita experimental build
+name: LAB08 - B43 short automated benchmark
 on:
   push:
-    branches: [experimental/b43-render-workers]
+    branches: [experimental/lab08-b43-short]
     paths: ['tools/**', 'lab/frame_budget.py', 'lab/test_frame_budget.py', 'assets/livearea/**', '.github/workflows/vita.yml']
   workflow_dispatch:
 permissions:
@@ -33,7 +33,7 @@ jobs:
           for setting in light_revisit=1 cpu_face_batch=1 light_span=1 view_record_stable=1 hud_names=1 inventory_worker_min_edges=768 hud_block_reads=1 mesh_stream=1 light_reuse=1 light_overlap=1 atlas_compare=1 light_fixed_cache=1 job_coalesce=1 job_sleep=1 job_timing=0 actor_compact=1 vm_dispatch_cache=1 collision_compact=1 nav_incoming_hash=1 render_fast=1 render_scale=100 lab_metrics=1; do
             grep -Fx "$setting" "$vita/render.cfg"
           done
-          grep -F 'render-B43.cfg' "$vita/VitaConfig.h"
+          grep -F 'render-LAB08.cfg' "$vita/VitaConfig.h"
           grep -F 'RENDER_COST' "$vita/NerfFrameMetrics.h"
           grep -F 'FRAME_BUDGET' "$vita/NerfFrameMetrics.h"
           grep -F "commit=$GITHUB_SHA" "$vita/NerfSessionLog.h"
@@ -61,8 +61,10 @@ jobs:
           grep -Fx 'gpu_vertex_cache=1' work/flipendo/vita/render.cfg
           grep -Fx 'section_timers=0' work/flipendo/vita/render.cfg
           grep -Fx 'fps_counter=0' work/flipendo/vita/render.cfg
-          grep -Fx 'benchmark_bots=-1' work/flipendo/vita/render.cfg
-          if grep -Eq '^lab_(autorun|pilot)=' work/flipendo/vita/render.cfg; then exit 1; fi
+          grep -Fx 'benchmark_bots=4' work/flipendo/vita/render.cfg
+          grep -Fx 'lab_autorun=1' "$vita/render.cfg"
+          grep -Fx 'lab_pilot=1' "$vita/render.cfg"
+          g++ -std=c++17 -O2 -Itools tools/test_lab08.cpp -o work/test_lab08 && work/test_lab08
       - name: Compile with VitaSDK
         run: |
           set -o pipefail
@@ -99,21 +101,21 @@ jobs:
               echo "Vita ELF segment overlap with padding $pad; trying another alignment"
             done
             test "$built" = 1
-            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B43.elf \;
+            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-LAB08.elf \;
             test -s build/nerfvita.vpk
             cd build
-            mv nerfvita.vpk NerfArena-Vita.vpk
-            sha256sum NerfArena-Vita.vpk > NerfArena-Vita.vpk.sha256
-            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.43\" in z.read(\"sce_sys/param.sfo\"); import struct; s=z.read(\"sce_sys/param.sfo\"); k,d,n=struct.unpack_from(\"<III\",s,8); entries=[struct.unpack_from(\"<HHIII\",s,20+i*16) for i in range(n)]; a=[struct.unpack_from(\"<I\",s,d+e[4])[0] for e in entries if s[k+e[0]:].split(bytes([0]),1)[0]==b\"ATTRIBUTE2\"]; assert a==[12],a; assert b\"NERF00001\" in s; assert all(s[d+e[4]:d+e[4]+e[2]].rstrip(bytes([0]))==b\"Nerf Arena Blast\" for e in entries if s[k+e[0]:].split(bytes([0]),1)[0] in (b\"TITLE\",b\"STITLE\")); assert b\"Nerf Arena Blast B43\" not in s"
+            mv nerfvita.vpk NerfArena-LAB08.vpk
+            sha256sum NerfArena-LAB08.vpk > NerfArena-LAB08.vpk.sha256
+            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-LAB08.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"01.08\" in z.read(\"sce_sys/param.sfo\"); import struct; s=z.read(\"sce_sys/param.sfo\"); k,d,n=struct.unpack_from(\"<III\",s,8); entries=[struct.unpack_from(\"<HHIII\",s,20+i*16) for i in range(n)]; a=[struct.unpack_from(\"<I\",s,d+e[4])[0] for e in entries if s[k+e[0]:].split(bytes([0]),1)[0]==b\"ATTRIBUTE2\"]; assert a==[12],a; assert b\"NERFLAB08\" in s; assert all(s[d+e[4]:d+e[4]+e[2]].rstrip(bytes([0]))==b\"Nerf LAB08\" for e in entries if s[k+e[0]:].split(bytes([0]),1)[0] in (b\"TITLE\",b\"STITLE\")); assert b\"Nerf Arena Blast B43\" not in s"
           ' 2>&1 | tee work/build.log
       - name: Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: B43-diagnostics
+          name: LAB08-diagnostics
           path: |
             work/*.log
-            work/nerfvita-B43.elf
+            work/nerfvita-LAB08.elf
             work/flipendo/vita/build/CMakeCache.txt
             work/flipendo/vita/build/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
@@ -121,10 +123,10 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: NerfArena-Vita-B43-test
+          name: NerfArena-LAB08-test
           path: |
-            work/flipendo/vita/build/NerfArena-Vita.vpk
-            work/flipendo/vita/build/NerfArena-Vita.vpk.sha256
+            work/flipendo/vita/build/NerfArena-LAB08.vpk
+            work/flipendo/vita/build/NerfArena-LAB08.vpk.sha256
             tools/
             !tools/**/__pycache__/**
             lab/frame_budget.py

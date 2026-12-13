@@ -55,6 +55,7 @@ patch --batch --fuzz=0 -p1 -d "$WORK/flipendo" < "$ROOT/tools/scene_runtime.patc
 python3 "$ROOT/tools/scene_runtime.py" "$WORK/flipendo"
 python3 "$ROOT/tools/hotpaths.py" "$WORK/flipendo"
 python3 "$ROOT/tools/b43.py" "$WORK/flipendo"
+python3 "$ROOT/tools/lab08.py" "$WORK/flipendo"
 
 # Replace upstream branding with the user-provided Nerf artwork.
 python3 "$ROOT/tools/make_nerf_livearea.py" "$ROOT/assets/livearea" "$WORK/flipendo/vita/sce_sys"
