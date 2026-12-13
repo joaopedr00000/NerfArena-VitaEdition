@@ -1,0 +1,14 @@
+# Multiplayer native compatibility — bring-up (not playable yet)
+
+Goal: real UE1/NAB crossplay with existing PC servers, not a separate protocol or simulated server browser. B36 remains independent. No public release.
+
+Community sources: https://333networks.com/instructions/nerfarena and https://333networks.com/json ; master.333networks.com and master.oldunreal.com (community pack). 333networks server information is attributed in tools/multiplayer_discovery.py, which uses an 8-minute local attempt cache, one manual list query, no polling and no per-server fan-out. Its results are listings, not confirmed joinability. On 2026-12-11 the Master-Server-List project reported both masters online with zero listed NAB game servers. https://oldservers.com.ar/en/nerf.php advertises a dedicated 24/7 server; contact its operator for current game endpoint and permission to test. No invented IP/ports or player counts. Do not embed unverified favorites.
+
+## Current source work
+- Fix upstream UInternetLink completion status handling and resolver thread ownership.
+- Implement bounded nonblocking manual UdpLink text receive on existing socket interface and check complete text send. Not the UE1 game protocol. Vita network initialization, real SceNet adaptation and on-device verification remain necessary. TCP link, event mode and binary VM array ABI are still incomplete.
+- Configurable universal weapon-independent controller slowdown offline: default 20%, cone 5 degrees, max strength 25%, no snap or auto fire; use aim_assist=0 to disable. Online enemy-target assistance stays off unless supported and explicitly allowed by the server. No bypass of server policy.
+- PC-only server discovery diagnostic with synthetic parser self-test; not a native in-game browser.
+
+## Blocker and required compatibility gates
+Pinned SurrealEngine: UNetDriver and UNetConnection are empty class shells, TCP methods are stubs, UDP receive/event/binary are incomplete, Engine::LoadMap forces NM_StandAlone. A settings change cannot fix this. Build transport and bounded bitstream, reliable bunch/packet acknowledgments and channel lifecycle, UE1 control handshake and version/package compatibility, file/package validation, actor/property replication and object references, remote functions, client prediction/correction, authoritative movement and hit validation, travel/disconnect/reconnect, chat/scoreboard and original UWindow browser integration. Compare against legal original PC server on controlled LAN first, then with consenting community operators. Test PC->Vita, Vita->PC and Vita->Vita where applicable; two clients, actual movement/shots/score/travel and packet loss; reject incompatible versions and untrusted malformed input safely. Full dedicated/listen hosting is a separate gate. No status of fully working multiplayer until demonstrated. Current work is source-only, not compiled or validated on Vita.
