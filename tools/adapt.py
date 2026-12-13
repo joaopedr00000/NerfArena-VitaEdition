@@ -4440,3 +4440,194 @@ assert 'benchmark_bots=-1' in cfg.read_text()
 assert 'lab_autorun=' not in cfg.read_text()
 assert 'gpu_vbo_min_vertices=12' in cfg.read_text()
 print("B33: no tester-only software cap, VSync off, 1024-entry VM front cache, whole-file cache release on travel.")
+
+
+# Native runtime study, source-only. Reuse the two existing user-core
+# threads for independent single-task mailboxes. No extra worker thread,
+# no UObject mutation/VM/GL call in either mailbox. Keep legacy batches
+# and a configuration fallback. Only the engine thread submits/joins.
+(vita/"NerfNativeLane.h").write_text(r'''#pragma once
+#include <atomic>
+namespace NerfNativeLane {
+using Fn=void(*)(void*,int);
+enum State : unsigned { Idle, Pending, Running, Done };
+struct Slot {
+    std::atomic<unsigned> state{Idle};
+    Fn fn=nullptr;
+    void* context=nullptr;
+    bool Active() const {return state.load(std::memory_order_acquire)!=Idle;}
+    bool Ready() const {return state.load(std::memory_order_acquire)==Done;}
+    // Single producer; no second submission before the previous join.
+    bool Begin(Fn f,void* p){
+        if(!f || Active())return false;
+        fn=f;context=p;
+        state.store(Pending,std::memory_order_release);
+        return true;
+    }
+    bool Claim(){
+        unsigned expected=Pending;
+        return state.compare_exchange_strong(expected,Running,std::memory_order_acq_rel);
+    }
+    void ExecuteClaimed(){
+        // Callback must catch its own exceptions, and finish all writes
+        // before publishing Done. No context access after publication.
+        fn(context,0);
+        state.store(Done,std::memory_order_release);
+    }
+    bool Retire(){
+        if(!Ready())return false;
+        fn=nullptr;context=nullptr;
+        state.store(Idle,std::memory_order_release);
+        return true;
+    }
+};
+}
+''')
+replace(jobs,'#include "VitaConfig.h"','#include "VitaConfig.h"\n#include "NerfNativeLane.h"')
+replace(jobs,"inline bool failed = false;",r'''inline bool failed = false;
+    enum Lane { RouteLane=0, WorldLane=1 };
+    inline NerfNativeLane::Slot lanes[Workers];
+    inline SceUID laneDone[Workers]={-1,-1};
+    inline std::atomic<unsigned> laneWorker[Workers]{},laneMain[Workers]{};
+    inline unsigned laneSubmitted[Workers]{},laneWaitUs[Workers]{};
+    inline bool NativeLanes(){static const bool on=VitaConfigInt("native_lanes",1)!=0;return on;}
+    inline bool AnyLane(){return lanes[0].Active() || lanes[1].Active();}
+    inline bool LaneFree(Lane lane){return !lanes[lane].Active();}
+    inline void RunLaneClaimed(Lane lane,int worker){
+        const uint64_t start=sceKernelGetProcessTimeWide();
+        auto& s=lanes[lane];
+        s.ExecuteClaimed();
+        // Done releases callback data; the metrics below do not touch it.
+        workUs[worker].fetch_add(unsigned(sceKernelGetProcessTimeWide()-start),std::memory_order_relaxed);
+        executed[worker].fetch_add(1,std::memory_order_relaxed);
+        (worker?laneWorker[lane]:laneMain[lane]).fetch_add(1,std::memory_order_relaxed);
+        if(worker && laneDone[lane]>=0)sceKernelSignalSema(laneDone[lane],1);
+    }''')
+replace(jobs,"shared.inside.fetch_add(1);\n\t\t\tWork(id + 1);",
+    '''// Single-task lane first, then the existing shared numeric batch.
+            const auto lane=static_cast<Lane>(id);
+            if(lanes[lane].Claim())RunLaneClaimed(lane,id+1);
+            shared.inside.fetch_add(1);
+            Work(id + 1);''')
+# A dedicated lane is admitted only when no legacy batch is in flight.
+# Legacy batches requested by a nested engine callback use their serial
+# fallback while a lane is active; neither can invalidate the other's data.
+replace(jobs,"inline int asyncCount = 0;",r'''inline int asyncCount = 0;
+    inline bool BeginLane(Lane lane,Fn fn,void* context){
+        if(!NativeLanes() || asyncActive || Mode()<2 || !LaneFree(lane) || !Start())return false;
+        if(laneDone[lane]<0){
+            laneDone[lane]=sceKernelCreateSema("nerf_lane_done",0,0,1,nullptr);
+            if(laneDone[lane]<0)return false;
+        }
+        if(!lanes[lane].Begin(fn,context))return false;
+        ++laneSubmitted[lane];
+        // A queued wake is sufficient; a saturated wake semaphore
+        // already means the worker has pending wakeups.
+        sceKernelSignalSema(semaphores[lane],1);
+        return true;
+    }
+    inline void FinishLane(Lane lane){
+        auto& s=lanes[lane];
+        if(!s.Active())return;
+        const uint64_t start=sceKernelGetProcessTimeWide();
+        // If a worker has not claimed it, finish on the engine thread
+        // instead of waiting for scheduling. Exactly one executor wins.
+        if(s.Claim())RunLaneClaimed(lane,0);
+        while(!s.Ready()){
+            SceUInt timeout=1000;
+            // Stale completions are harmless: the atomic state, not the
+            // semaphore count, is the authority. Bound each sleep.
+            sceKernelWaitSema(laneDone[lane],1,&timeout);
+        }
+        s.Retire();
+        laneWaitUs[lane]+=unsigned(sceKernelGetProcessTimeWide()-start);
+    }''')
+replace(jobs,"if (count <= 0 || Mode() < 2 || !Start())",
+    "if (count <= 0 || AnyLane() || Mode() < 2 || !Start())")
+replace(jobs,"if (Mode() < 2 || !Start())",
+    "if (AnyLane() || Mode() < 2 || !Start())")
+replace(jobs,"if (Mode() < 2 || count == 1 || !Start())",
+    "if (AnyLane() || Mode() < 2 || count == 1 || !Start())")
+# World collision: separate lane from route solver, same original
+# immutable world query, actor scans and exact hit merging. Keep the old
+# guarded pool path when native_lanes=0, and serial fallback on failure.
+replace(trace,'''        bool active=false;
+        ~Join() { if(active) VitaJobs::FinishAsync(); }
+        void Finish() { if(active) { VitaJobs::FinishAsync(); active=false; } }''',
+    '''        bool active=false,lane=false;
+        ~Join() { Finish(); }
+        void Finish() {
+            if(!active)return;
+            if(lane)VitaJobs::FinishLane(VitaJobs::WorldLane);
+            else VitaJobs::FinishAsync();
+            active=false;
+        }''')
+replace(trace,"world.model && world.model->Nodes.size()>=size_t(minNodes) && !VitaJobs::asyncActive;",
+    """world.model && world.model->Nodes.size()>=size_t(minNodes) && !VitaJobs::asyncActive &&
+       (!VitaJobs::NativeLanes() || VitaJobs::LaneFree(VitaJobs::WorldLane));""")
+replace(trace,'''    if(worthDispatch)
+        join.active=VitaJobs::BeginAsync([](void* ctx,int) {
+            auto& w=*static_cast<WorldSweep*>(ctx);
+            try { w.Run(); } catch(...) { w.failed=true; }
+        },&world,1);''',
+    '''    if(worthDispatch){
+        auto task=[](void* ctx,int) {
+            auto& w=*static_cast<WorldSweep*>(ctx);
+            try { w.Run(); } catch(...) { w.failed=true; }
+        };
+        join.lane=VitaJobs::NativeLanes();
+        join.active=join.lane?VitaJobs::BeginLane(VitaJobs::WorldLane,task,&world):
+            VitaJobs::BeginAsync(task,&world,1);
+    }''')
+# Route solver: numeric snapshot with caller-owned lifetime. A nested
+# world sweep may use the other worker before the route result is joined.
+# No worker exceptions may escape; failed snapshot uses old navigation.
+replace(pathfile,"bool valid=false,pending=false,cacheHit=false,usedWorker=false,stored=false;",
+    "bool valid=false,pending=false,cacheHit=false,usedWorker=false,stored=false,nativeLane=false,workerFailed=false;")
+replace(pathfile,"if(pending){VitaJobs::FinishAsync();pending=false;solveUs=NerfFrameMetrics::Now()-solveBegin;}",
+    """if(pending){
+            if(nativeLane)VitaJobs::FinishLane(VitaJobs::RouteLane);
+            else VitaJobs::FinishAsync();
+            pending=false;solveUs=NerfFrameMetrics::Now()-solveBegin;
+            if(workerFailed)valid=false;
+        }""")
+replace(pathfile,'''            pending=VitaJobs::BeginAsync([](void* raw,int){static_cast<NerfInventoryRoutes*>(raw)->Solve();},this,1);
+            usedWorker=pending;''',
+    '''            auto task=[](void* raw,int){
+                auto* r=static_cast<NerfInventoryRoutes*>(raw);
+                try{r->Solve();}catch(...){r->workerFailed=true;}
+            };
+            nativeLane=VitaJobs::NativeLanes();
+            pending=nativeLane?VitaJobs::BeginLane(VitaJobs::RouteLane,task,this):
+                VitaJobs::BeginAsync(task,this,1);
+            usedWorker=pending;''')
+# No activation of the unsuccessful navigation-cache trials. Keep all
+# legacy path decisions and exact comparison/fallback unchanged.
+cfg.write_text(cfg.read_text()+"native_lanes=1\n")
+replace(rd,'            LogMessage("B19 HUD: glyphs="',
+    '''            std::string native="NATIVE_LANES";
+            for(int lane=0;lane<VitaJobs::Workers;++lane){
+                native+=" lane"+std::to_string(lane)+"_submitted="+std::to_string(VitaJobs::laneSubmitted[lane])+
+                    " worker="+std::to_string(VitaJobs::laneWorker[lane].exchange(0))+
+                    " main="+std::to_string(VitaJobs::laneMain[lane].exchange(0))+
+                    " join_us="+std::to_string(VitaJobs::laneWaitUs[lane]);
+                VitaJobs::laneSubmitted[lane]=VitaJobs::laneWaitUs[lane]=0;
+            }
+            LogMessage(native);
+            LogMessage("B19 HUD: glyphs=" '''.rstrip())
+# Host assertions added to the next build's existing test, not run here.
+replace(test,'#include "NerfHudRefCache.h"','#include "NerfHudRefCache.h"\n#include "NerfNativeLane.h"')
+replace(test,"    return 0;\n}",r'''    NerfNativeLane::Slot route,world;
+    int a=0,b=0;
+    auto increment=[](void* p,int){++*static_cast<int*>(p);};
+    assert(route.Begin(increment,&a) && world.Begin(increment,&b));
+    assert(!route.Begin(increment,&b) && !route.Retire());
+    assert(route.Claim() && !route.Claim() && world.Claim());
+    world.ExecuteClaimed();route.ExecuteClaimed();
+    assert(a==1 && b==1 && route.Ready() && world.Ready());
+    assert(route.Retire() && world.Retire() && !route.Active());
+    assert(route.Begin(increment,&a) && route.Claim());
+    route.ExecuteClaimed();assert(route.Retire() && a==2);
+    return 0;
+}''')
+print("Native runtime: independent single-task route/world lanes on existing workers, exact fallback, per-lane metrics. Source study only.")
