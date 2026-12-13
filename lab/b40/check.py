@@ -1,0 +1,76 @@
+"""Linux integration fixtures for the pinned, prepared Vita sources."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+here = Path(__file__).resolve().parent
+root = here.parents[1]
+app = root / "work" / "flipendo"
+engine = app / "src" / "engine" / "SurrealEngine"
+vita = app / "vita"
+out = root / "work" / "b40-check"
+sys.path.insert(0, str(root / "lab"))
+from frame_budget import analyze
+
+
+def extract(path, target, begin, end):
+    src = path.read_text()
+    start = src.index(begin)
+    stop = src.index(end, start)
+    (out / target).write_text(src[start:stop])
+
+
+def compile_test(name, *flags):
+    exe = out / name
+    subprocess.run([
+        "g++", "-std=c++20", "-O1", "-g", "-pthread", "-fno-omit-frame-pointer", "-no-pie",
+        "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+        "-I", root / "tools" / "host", "-I", out, "-I", vita, *flags,
+        here / (name + ".cpp"), "-o", exe
+    ], check=True)
+    return exe
+
+
+def main():
+    out.mkdir(exist_ok=True)
+    # Stubs replace only platform services, the engine's actor model and
+    # the clock. No copy of the algorithms under test lives in the lab.
+    extract(engine / "Utils/File.cpp", "HostIO.h",
+            "class FileImpl : public File\n{\npublic:\n\tstatic inline uint64_t statBytes",
+            "// vita-bootcounters")
+    io = compile_test("io", "-Wno-deprecated-declarations")
+    for gate in ("0", "1"):
+        subprocess.run([io, gate], check=True, cwd=out, timeout=30)
+
+    sweeps = compile_test("sweeps", "-I", engine,
+                          engine / "Collision/BottomLevel/TraceAABBModel.cpp")
+    subprocess.run([sweeps], check=True, cwd=out, timeout=60)
+
+    extract(engine / "Packages/Engine/Actors/Pawn/UPawn_Path.cpp", "HostRoutes.h",
+            "namespace {\nstruct NerfInventoryRoutes", "UObject* UPawn::FindBestInventoryPath")
+    stage = (vita / "NerfRouteStage.h").read_text()
+    (out / "HostRouteStage.h").write_text(stage.replace('#include "NerfFrameMetrics.h"', ""))
+    routes = compile_test("routes", "-D__vita__")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RCFG_")}
+    subprocess.run([routes], check=True, cwd=out, timeout=60, env=env)
+
+    metrics = (vita / "NerfFrameMetrics.h").read_text()
+    for header in ("VitaConfig.h", "NerfSessionLog.h"):
+        metrics = metrics.replace(f'#include "{header}"', "")
+    (out / "HostMetrics.h").write_text(metrics)
+    log = subprocess.check_output([compile_test("metrics")], cwd=out, text=True, timeout=30)
+    report = analyze(log, fps=60)
+    cost = report["render_cost"]
+    assert cost["complete"] and cost["frames"] == 1800
+    assert cost["mean_ms_per_frame"]["hud"] == 3
+    assert cost["mean_ms_per_frame"]["visibility"] == 1.2
+    assert cost["totals"]["hud_whole_skipped"] == 1
+    assert cost["totals"]["stream_tris"] == 1800 * 1827
+    assert report["over_16_667ms"] == 1800 and cost["totals"]["work_over_16667"] == 450
+    assert not report["passes_frame_budget"]
+    print("Render timing, warmup and pacing checks passed")
+
+
+if __name__ == "__main__":
+    main()
