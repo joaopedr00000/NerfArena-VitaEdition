@@ -5221,3 +5221,52 @@ assert "native_walk_origin=0" in cfg.read_text()
 assert "reach_batch=1" in cfg.read_text()
 assert "reach_scope_sweeps=1" in cfg.read_text()
 print("B36: bounded endpoint BSP ray batches and exact within-scan static sweep reuse; dynamic physics unchanged, no public release.")
+
+
+# Multiplayer bring-up: repair existing IpDrv DNS/text primitives only.
+# They are not UE1 game-channel replication and do not enable NetMode.
+# No changes to the normal B36 build or public release.
+inet=engine/"SurrealEngine/Packages/IpDrv/UInternetLink.cpp"
+udp=engine/"SurrealEngine/Packages/IpDrv/UUdpLink.cpp"
+# Tick consumes the captured status, not the field just reset to zero.
+replace(inet,"if (ResolveStatus == 2)","if (resolveStatus == 2)")
+replace(inet,"else if (ResolveStatus == 3)","else if (resolveStatus == 3)")
+# When status is no longer pending, the previous resolver has released
+# its final mutex lock. Join it rather than detach a thread owning this.
+replace(inet,"Thread.detach();","Thread.join();")
+# Implement bounded manual text reception; never let a peer allocate
+# arbitrary amounts or block the engine thread. Event dispatch and
+# binary array ABI remain separate work; no fabricated receive success.
+replace(udp,"#include \"Engine.h\"","#include \"Engine.h\"\n#include <array>\n#include <algorithm>")
+replace(udp,"int UUdpLink::ReadText(IpAddr& Addr, std::string& Str)\n{\n\treturn 0;\n}",
+    r'''int UUdpLink::ReadText(IpAddr& Addr, std::string& Str)
+{
+    Str.clear();
+    if(handle==invalid_socket_value || LinkMode()==MODE_Binary)return 0;
+    std::array<char,4096> bytes{};
+    sockaddr_in peer{};
+#ifdef WIN32
+    int size=sizeof(peer);
+#else
+    socklen_t size=sizeof(peer);
+#endif
+    const int n=recvfrom(handle,bytes.data(),int(bytes.size()),0,
+        reinterpret_cast<sockaddr*>(&peer),&size);
+    if(n<=0 || n>=int(bytes.size()) || peer.sin_family!=AF_INET)return 0;
+    Addr.Addr=peer.sin_addr.s_addr;
+    Addr.Port=peer.sin_port;
+    Str.assign(bytes.data(),size_t(n));
+    return n;
+}''')
+replace(udp,"if (Str.size() > 0x7ffffff0)","if (handle==invalid_socket_value || Str.size()>4094 || LinkMode()==MODE_Binary)")
+replace(udp,"return result != -1;","return result==int(msg.size());")
+# Universal controller slowdown in offline gameplay, independent of
+# currently equipped weapon. Keep online target assistance disabled
+# until explicit server-authorized support exists. No aim snapping.
+replace(cfg,"aim_assist=15","aim_assist=20\naim_assist_cone_deg=5")
+replace(loop,'VitaConfigInt("aim_assist", 15)','VitaConfigInt("aim_assist", 20)')
+replace(loop,"float bestAim = 0.997564f; // cos(4 degrees)",
+    '''static const int cone=std::clamp(VitaConfigInt("aim_assist_cone_deg",5),2,8);
+        static const float minAim=std::cos(float(cone)*0.017453292519943295f);
+        float bestAim=minAim;''')
+print("Multiplayer source bring-up: DNS completion, bounded UDP manual text, universal offline controller slowdown; game replication still pending.")
