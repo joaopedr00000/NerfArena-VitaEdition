@@ -18,7 +18,7 @@ def main(root):
         path.write_text(text.replace("B40-VitaRuntime", "B41-Scene").replace("B40", "B41"))
     edit(vita / "CMakeLists.txt", '"00.40"', '"00.41"')
     with (vita / "render.cfg").open("a") as cfg:
-        cfg.write("\ncpu_face_batch=1\nlight_span=1\nview_record_stable=1\nhud_names=1\n")
+        cfg.write("\ncpu_face_batch=1\nlight_span=1\nview_record_stable=1\nhud_names=1\nlight_revisit=1\n")
 
 
 if __name__ == "__main__":

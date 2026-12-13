@@ -20,7 +20,8 @@ int main(){
    bsp+=500;visibility+=1200;lightJoin+=80;opaque+=2300;actors+=1700;translucent+=700;portals+=1000;
    streamTris+=1827;reusedLists+=48;atlasSaved+=2;hudWholeSkipped+=(i==783);
    canvasActor+=800;cpuGroups+=8;cpuTris+=62;nameHits+=12;texelsSkipped+=2048;
-   now+=17000;
+   frameRebuildMs=1.25;
+   now+=(i==119 || i==120 ? 100000 : 17000);
    Begin(0,0,now,i%4?500:0);
  }
 }

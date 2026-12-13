@@ -23,6 +23,8 @@ int main() {
     run(false,false);
     assert(!NerfLightCache::calls && !NerfCacheBudget::checks);
     run(true,false);
+    assert(NerfLightCache::deferred==1 && !NerfCacheBudget::checks && !NerfLightCache::stores);
+    run(true,false);
     r[17]=0;
     run(true,true);
     // Hash collision in an unsampled texel must force an exact refresh.

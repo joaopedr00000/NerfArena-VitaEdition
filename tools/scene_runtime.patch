@@ -1,5 +1,56 @@
+diff --git a/src/engine/SurrealEngine/Collision/TopLevel/TraceTest.cpp b/src/engine/SurrealEngine/Collision/TopLevel/TraceTest.cpp
+index 51e4299..e31e965 100644
+--- a/src/engine/SurrealEngine/Collision/TopLevel/TraceTest.cpp
++++ b/src/engine/SurrealEngine/Collision/TopLevel/TraceTest.cpp
+@@ -254,7 +254,16 @@ bool TraceTester::TraceAnyHit(vec3 from, vec3 to, UActor* tracingActor, bool tra
+ 	if (from == to || (!traceActors && !traceWorld))
+ 		return false;
+ 
+-	dvec3 origin = to_dvec3(from);
++	// A blocked world ray is conclusive even when a mover also blocks it.
++    // A clear one still needs the complete live mover pass. Mode 2 keeps
++    // the original comparison against the serial tracer.
++    bool batchHit=false;
++    const bool prepared=!traceActors && traceWorld && NerfReachBatch::active &&
++        NerfReachBatch::Mode()==1 &&
++        NerfReachBatch::Lookup(GetLevelInfo(),GetLevel()->Model,from,to,visibilityOnly,batchHit);
++    if (prepared && batchHit) return true;
++
++    dvec3 origin = to_dvec3(from);
+ 	dvec3 direction = to_dvec3(to) - origin;
+ 	double tmin = 0.01f;
+ 	double tmax = length(direction);
+@@ -318,9 +327,11 @@ bool TraceTester::TraceAnyHit(vec3 from, vec3 to, UActor* tracingActor, bool tra
+ 
+ 	if (traceWorld)
+ 	{
+-		TraceRayModel tracemodel;
++		if (prepared) return false;
++        TraceRayModel tracemodel;
+ 		        bool preparedHit=false;
+-        if(NerfReachBatch::Lookup(GetLevelInfo(),GetLevel()->Model,from,to,visibilityOnly,preparedHit)){
++        if((traceActors || NerfReachBatch::Mode()==2) &&
++           NerfReachBatch::Lookup(GetLevelInfo(),GetLevel()->Model,from,to,visibilityOnly,preparedHit)){
+             if(NerfReachBatch::Mode()!=2)return preparedHit;
+             const bool original=tracemodel.TraceAnyHit(GetLevelInfo(),GetLevel()->Model,origin,tmin,direction,tmax,visibilityOnly);
+             if(original!=preparedHit)++NerfReachBatch::stats.mismatch;
+diff --git a/src/engine/SurrealEngine/Light/LightSystem_Light.cpp b/src/engine/SurrealEngine/Light/LightSystem_Light.cpp
+index 5189723..339869d 100644
+--- a/src/engine/SurrealEngine/Light/LightSystem_Light.cpp
++++ b/src/engine/SurrealEngine/Light/LightSystem_Light.cpp
+@@ -536,7 +536,9 @@ TextureInfo LightSystem::GetLightmap(UModel* model, int lightmapIndex, const Coo
+ 
+ 		VITA_LAP(LmRConvert); // vita-lmr-convert
+ #ifdef __vita__ // vita-rebuildend
+-		VitaStats::lightmapRebuildMs += VitaTimers::Now() - vitaRebuildStart;
++		const double rebuildMs=VitaTimers::Now()-vitaRebuildStart;
++        VitaStats::lightmapRebuildMs += rebuildMs;
++        NerfFrameMetrics::frameRebuildMs += rebuildMs;
+ 		VitaStats::lightmapTexels += (size_t)count;
+ #endif
+ 		lmtexture->LastStaticUpdate = lastStaticUpdate;
 diff --git a/src/engine/SurrealEngine/Light/LightmapBuilder.cpp b/src/engine/SurrealEngine/Light/LightmapBuilder.cpp
-index 2cc09ed..2640463 100644
+index 2cc09ed..27af96c 100644
 --- a/src/engine/SurrealEngine/Light/LightmapBuilder.cpp
 +++ b/src/engine/SurrealEngine/Light/LightmapBuilder.cpp
 @@ -13,6 +13,7 @@
@@ -28,7 +79,7 @@ index 2cc09ed..2640463 100644
      if (lightcolors.size() < size)
  		lightcolors.resize(size);
  	if (illuminationmap.size() < size)
-@@ -92,6 +95,24 @@ void LightmapBuilder::SaveStaticLight(Array<vec3>& staticLightColors)
+@@ -92,6 +95,29 @@ void LightmapBuilder::SaveStaticLight(Array<vec3>& staticLightColors)
  	std::memcpy(staticLightColors.data(), lightcolors.data(), width * height * sizeof(vec3));
  }
  
@@ -40,12 +91,17 @@ index 2cc09ed..2640463 100644
 +    const auto effect=light->LightEffect();
 +    if (effect!=LE_None && effect!=LE_Warp && effect!=LE_CloudCast && effect!=LE_NonIncidence)
 +        return {0,n};
++    // When both ends are lit there is no leading or trailing block to omit.
++    const auto center=light->Location();
++    const float radius=light->WorldLightRadius();
 +    if (!boundsReady) {
++        const auto a=WorldLocations()[0]-center, b=WorldLocations()[n-1]-center;
++        if (dot(a,a)<=radius*radius && dot(b,b)<=radius*radius) return {0,n};
 +        boundsReady=true;
 +        try { bounds.build(WorldLocations(),n); }
 +        catch (...) { bounds.usable=false; }
 +    }
-+    const auto span=bounds.range(light->Location(),light->WorldLightRadius(),n);
++    const auto span=bounds.range(center,radius,n);
 +    NerfFrameMetrics::texelsSkipped+=unsigned(n-span.count);
 +    return span;
 +}
@@ -53,7 +109,7 @@ index 2cc09ed..2640463 100644
  void LightmapBuilder::AddStaticLights(UModel* model, int lightMap)
  {
  	size_t count = (size_t)width * height;
-@@ -105,11 +126,14 @@ void LightmapBuilder::AddStaticLights(UModel* model, int lightMap)
+@@ -105,11 +131,14 @@ void LightmapBuilder::AddStaticLights(UModel* model, int lightMap)
  			UActor* light = lightlist[lightindex];
  			if (light->LightType() != LT_None && light->LightBrightness() > 0)
  			{
@@ -70,12 +126,22 @@ index 2cc09ed..2640463 100644
  			}
  		}
  	}
-@@ -146,15 +170,18 @@ void LightmapBuilder::AddDynamicLights(UModel* model, int lightMap, const Array<
+@@ -141,20 +170,27 @@ void LightmapBuilder::VitaAddStaticLights(UModel* model, int lightMap, bool anim
+ void LightmapBuilder::AddDynamicLights(UModel* model, int lightMap, const Array<UActor*>& lights)
+ {
+ 	if (lights.empty()) return;
+-	Shadow.Clear(model, lightMap);
++	bool clearShadow=true;
+ 	for (UActor* light : lights)
  	{
  		if (light->LightType() != LT_None && light->LightBrightness() > 0)
  		{
 +			const auto span = ActiveSpan(light);
 +			if (!span.count) continue;
++            if (clearShadow) {
++                Shadow.Clear(model,lightMap);
++                clearShadow=false;
++            }
  			// HP1's falloff, LightSource and LightRadiusInner (src/knowwonder/KWLightmap.cpp)
  			if (!engine->LaunchInfo.IsKnowWonder() || !KW::LightmapIllumination(light, width * height, WorldLocations(), base, WorldNormal(), Shadow.Pixels(), illuminationmap.data()))
 -				Effect.Run(light, width, height, WorldLocations(), base, WorldNormal(), Shadow.Pixels(), illuminationmap.data());
@@ -92,7 +158,7 @@ index 2cc09ed..2640463 100644
  {
  	if (engine->LaunchInfo.IsKnowWonder()) // HP1's light colour and 7-bit clamps (src/knowwonder/KWLightmap.cpp)
  	{
-@@ -168,8 +195,8 @@ void LightmapBuilder::AddLightContribution(UActor* light)
+@@ -168,8 +204,8 @@ void LightmapBuilder::AddLightContribution(UActor* light)
  	float lightcolorG = lightcolor.g;
  	float lightcolorB = lightcolor.b;
  	const float* src = illuminationmap.data();
@@ -103,7 +169,7 @@ index 2cc09ed..2640463 100644
  #if defined(__ARM_NEON) || defined(__ARM_NEON__)
      static const bool lightJobs=VitaConfigInt("light_accumulate_jobs",1)!=0;
      static const bool useNeon=VitaConfigInt("light_neon_accumulate",1)!=0;
-@@ -319,11 +346,15 @@ vec3 LightmapBuilder::GetLightColor(UActor* light)
+@@ -319,11 +355,15 @@ vec3 LightmapBuilder::GetLightColor(UActor* light)
  		if (light->LifeSpan() <= 0.0f || !light->Skin() || !light->Skin()->Palette())
  			return vec3(0.0f);
  
@@ -121,7 +187,7 @@ index 2cc09ed..2640463 100644
  		return vec3(
  			((color >> 16) & 0xff) * (1.0f / 255.0f),
  			((color >> 8) & 0xff) * (1.0f / 255.0f),
-@@ -340,7 +371,9 @@ vec3 LightmapBuilder::GetLightColor(UActor* light)
+@@ -340,7 +380,9 @@ vec3 LightmapBuilder::GetLightColor(UActor* light)
  		UPalette* palette = light->Skin()->Palette();
  		if (palette->Colors.empty())
  			return vec3(0.0f);
@@ -157,10 +223,28 @@ index 896c119..96c1abf 100644
  	int width = 0;
  	int height = 0;
 diff --git a/src/engine/SurrealEngine/Light/Shadowmap.cpp b/src/engine/SurrealEngine/Light/Shadowmap.cpp
-index 36a7ea1..791c8a2 100644
+index 36a7ea1..c9185db 100644
 --- a/src/engine/SurrealEngine/Light/Shadowmap.cpp
 +++ b/src/engine/SurrealEngine/Light/Shadowmap.cpp
-@@ -54,38 +54,30 @@ void Shadowmap::Load(UModel* model, int lightMap, int lightindex)
+@@ -41,12 +41,15 @@ void Shadowmap::Clear(UModel* model, int lightMap)
+ 	this->width = width;
+ 	this->height = height;
+ 	float* dest = pixels.data();
+-	for (int i = 0; i < size; i++)
+-		dest[i] = 1.0f;
++	// Only Load writes non-uniform values. Keep the known white prefix.
++    for (int i = cleared; i < size; ++i)
++        dest[i] = 1.0f;
++    cleared=std::max(cleared,size);
+ }
+ 
+ void Shadowmap::Load(UModel* model, int lightMap, int lightindex)
+ {
++    cleared=0;
+ 	const LightMapIndex& lmindex = model->LightMap[lightMap];
+ 	int width = lmindex.UClamp;
+ 	int height = lmindex.VClamp;
+@@ -54,38 +57,30 @@ void Shadowmap::Load(UModel* model, int lightMap, int lightindex)
  	int size = width * height;
  	if (pixels.size() < size)
  		pixels.resize(size);
@@ -211,6 +295,18 @@ index 36a7ea1..791c8a2 100644
  	// Convert bits to floats that are easier to work with
  
  	const uint8_t* bits = model->LightBits.data() + lmindex.DataOffset + lightindex * pitch * height;
+diff --git a/src/engine/SurrealEngine/Light/Shadowmap.h b/src/engine/SurrealEngine/Light/Shadowmap.h
+index 6ca02d5..557423b 100644
+--- a/src/engine/SurrealEngine/Light/Shadowmap.h
++++ b/src/engine/SurrealEngine/Light/Shadowmap.h
+@@ -18,6 +18,7 @@ public:
+ private:
+ 	int width = 0;
+ 	int height = 0;
++    int cleared = 0;
+ 	Array<float> pixels;
+ 	Array<float> tempbuf;
+ 	Array<float> blurTable;
 diff --git a/src/engine/SurrealEngine/Native/NObject.cpp b/src/engine/SurrealEngine/Native/NObject.cpp
 index fc817ce..d0ab312 100644
 --- a/src/engine/SurrealEngine/Native/NObject.cpp
@@ -379,6 +475,22 @@ index bc40dad..32b01f5 100644
          if(!nerfHudRefs){
              try{nerfHudRefs=std::make_unique<NerfHudRefCache>();}catch(...){}
          }
+diff --git a/src/engine/SurrealEngine/Render/BspClipper.cpp b/src/engine/SurrealEngine/Render/BspClipper.cpp
+index 8d7540a..267254c 100644
+--- a/src/engine/SurrealEngine/Render/BspClipper.cpp
++++ b/src/engine/SurrealEngine/Render/BspClipper.cpp
+@@ -212,7 +212,10 @@ bool BspClipper::IsAABBVisible(const BBox& bbox)
+ #endif
+ 	if (x0 >= x1)
+ 		return false;
+-	for (int y = topY; y < bottomY; y++)
++	#ifdef __vita__
++    if (VitaUseBits) return VitaBits.AnyOpen(topY,bottomY,x0,x1);
++#endif
++    for (int y = topY; y < bottomY; y++)
+ 	{
+ 		if (IsVisible(y, x0, x1))
+ 			return true;
 diff --git a/src/engine/SurrealEngine/Render/RenderCanvas.cpp b/src/engine/SurrealEngine/Render/RenderCanvas.cpp
 index 0f67b87..badc66d 100644
 --- a/src/engine/SurrealEngine/Render/RenderCanvas.cpp
@@ -710,14 +822,15 @@ index 5095d1d..19828ca 100644
  
  bool VisibleMesh::DrawSkeletalMesh(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor, USkeletalMesh* mesh, const mat4& ObjectToWorld, const mat3& ObjectNormalToWorld, float scale, bool translucentPass)
 diff --git a/vita/NerfFrameMetrics.h b/vita/NerfFrameMetrics.h
-index 8db099b..1314931 100644
+index 8db099b..f67b54e 100644
 --- a/vita/NerfFrameMetrics.h
 +++ b/vita/NerfFrameMetrics.h
-@@ -10,16 +10,24 @@ inline unsigned navDepth=0;
+@@ -10,16 +10,25 @@ inline unsigned navDepth=0;
  // Engine thread only, accumulated over the same 120 frames as FRAME_BUDGET.
  inline uint64_t bsp=0, visibility=0, lightJoin=0, opaque=0, actors=0, translucent=0, portals=0, hud=0;
  inline unsigned reusedLists=0, atlasSaved=0, streamTris=0, workLate=0, hudWholeSkipped=0;
 +inline uint64_t canvasActor=0, preSum=0, overlaySum=0, postSum=0, texelsSkipped=0;
++inline double frameRebuildMs=0;
 +inline unsigned cpuGroups=0, cpuTris=0, nameHits=0;
  inline void ReportRender() {
      char line[512];
@@ -740,9 +853,21 @@ index 8db099b..1314931 100644
      bsp=visibility=lightJoin=opaque=actors=translucent=portals=hud=0;
      reusedLists=atlasSaved=streamTris=workLate=hudWholeSkipped=0;
  }
-@@ -43,6 +51,9 @@ inline void Begin(uint64_t bytes,uint64_t micros,uint64_t now,uint64_t pace) {
+@@ -42,7 +51,21 @@ inline void Begin(uint64_t bytes,uint64_t micros,uint64_t now,uint64_t pace) {
+     static const bool measure=VitaConfigInt("lab_metrics",1)!=0;
      if (measure && start && now >= start) {
          static NerfFrameWindow window;
++        // Capture deltas before a 120-frame report can reset the sums.
++        static uint64_t prevVis=0, prevOpaque=0, prevActors=0, prevCanvas=0;
++        if (enabled && now-start>=100000) {
++            char spike[256];
++            using U = unsigned long long;
++            std::snprintf(spike,sizeof(spike),
++                "frame=%llu visibility_us=%llu opaque_us=%llu actors_us=%llu canvas_actor_us=%llu light_rebuild_us=%llu",
++                U(frame), U(visibility-prevVis), U(opaque-prevOpaque), U(actors-prevActors),
++                U(canvasActor-prevCanvas), U(frameRebuildMs*1000.0+0.5));
++            NerfSessionLog::Write("RENDER_SPIKE",spike);
++        }
          hud += preRender + renderOverlays + postRender;
 +        preSum+=preRender;
 +        overlaySum+=renderOverlays;
@@ -750,6 +875,89 @@ index 8db099b..1314931 100644
          workLate += now-start > pace && now-start-pace > 16667;
          if (window.Add(now-start, {tick,draw,audio,nav,glWait,pace})) {
              char line[512];
+@@ -50,6 +73,10 @@ inline void Begin(uint64_t bytes,uint64_t micros,uint64_t now,uint64_t pace) {
+             NerfSessionLog::Write("FRAME_BUDGET",line);
+             ReportRender();
+         }
++        prevVis=visibility;
++        prevOpaque=opaque;
++        prevActors=actors;
++        prevCanvas=canvasActor;
+     }
+     if(start && enabled) {
+         const auto total=now-start;
+@@ -70,6 +97,7 @@ inline void Begin(uint64_t bytes,uint64_t micros,uint64_t now,uint64_t pace) {
+         }
+     }
+     ++frame;start=now;nav=navCalls=glWait=audio=tick=draw=input=gc=0;
++    frameRebuildMs=0;
+     preRender=renderOverlays=postRender=0;
+     ioBytes=bytes;ioUs=micros;
+ }
+diff --git a/vita/NerfLightCache.h b/vita/NerfLightCache.h
+index 0a3b2b4..f8fb304 100644
+--- a/vita/NerfLightCache.h
++++ b/vita/NerfLightCache.h
+@@ -15,7 +15,10 @@ struct Entry {
+     std::vector<float> points,shadow,result;
+ };
+ inline std::array<Entry,96> entries;
+-inline unsigned calls=0,hits=0,stores=0;
++inline unsigned calls=0,hits=0,stores=0,deferred=0;
++// Admission history only. The full key, points and shadow must still
++// compare equal before a cached pixel is ever returned.
++inline std::array<uint32_t,1024> seen{};
+ inline bool dirty=false;
+ inline constexpr const char* Disk=VITA_DATA_ROOT "/illumination-cache-B28.bin";
+ inline uint32_t HashSlot(const Key& key,const float* points,const float* shadow);
+@@ -24,13 +27,16 @@ inline uint32_t Mix(uint32_t h,const void* p,size_t n){
+     for(size_t i=0;i<n;++i)h=(h^bytes[i])*16777619u;
+     return h;
+ }
+-inline uint32_t HashSlot(const Key& key,const float* points,const float* shadow){
++inline uint32_t Signature(const Key& key,const float* points,const float* shadow){
+     uint32_t hash=Mix(2166136261u,&key,sizeof(key));
+     for(int i:{0,key.n/2,key.n-1}){
+         hash=Mix(hash,points+i*3,3*sizeof(float));
+         hash=Mix(hash,shadow+i,sizeof(float));
+     }
+-    return hash%entries.size();
++    return hash;
++}
++inline uint32_t HashSlot(const Key& key,const float* points,const float* shadow){
++    return Signature(key,points,shadow)%entries.size();
+ }
+ inline void Load(){
+     static const bool enabled=VitaConfigInt("light_disk_cache",1)!=0;
+@@ -115,7 +121,8 @@ struct Scope {
+         if(!on || (fixedOnly && !keep) || n<32 || n>maxTexels)return;
+         key={effect,n,{lx,ly,lz},{nx,ny,nz},rad,inv,inv2};
+         points=p;shadow=s;result=r;
+-        slot=&entries[HashSlot(key,p,s)];
++        const uint32_t signature=Signature(key,p,s);
++        slot=&entries[signature%entries.size()];
+         ++calls;
+         if(slot->valid && std::memcmp(&slot->key,&key,sizeof(key))==0 &&
+            slot->points.size()==size_t(n)*3 && slot->shadow.size()==size_t(n) &&
+@@ -125,8 +132,17 @@ struct Scope {
+             std::memcpy(r,slot->result.data(),size_t(n)*sizeof(float));
+             hit=true;++hits;
+         }
++        static const bool revisit=VitaConfigInt("light_revisit",1)!=0;
++        if (!hit && revisit) {
++            auto& previous=seen[signature&(seen.size()-1)];
++            if (previous!=signature) {
++                previous=signature;
++                slot=nullptr;
++                ++deferred;
++            }
++        }
+         if(calls%2048==0)NerfSessionLog::Write("LIGHT_CACHE","calls="+std::to_string(calls)+
+-            " hits="+std::to_string(hits)+" stores="+std::to_string(stores));
++            " hits="+std::to_string(hits)+" stores="+std::to_string(stores)+" deferred="+std::to_string(deferred));
+     }
+     ~Scope(){
+         if(!slot || hit)return;
 diff --git a/vita/NerfShadowBlur.h b/vita/NerfShadowBlur.h
 index 408a35d..5507fb5 100644
 --- a/vita/NerfShadowBlur.h
@@ -774,6 +982,113 @@ index 408a35d..5507fb5 100644
 +    }
 +}
 +}
+diff --git a/vita/VitaClipBits.h b/vita/VitaClipBits.h
+index f6126c0..d7dade8 100644
+--- a/vita/VitaClipBits.h
++++ b/vita/VitaClipBits.h
+@@ -67,6 +67,29 @@ struct VitaClipBits
+ 		return (~line[w1] & Mask(0, ((x1 - 1) & 31) + 1)) != 0;
+ 	}
+ 
++    // Half-open rectangle. Reuse both edge masks across all rows.
++    bool AnyOpen(int top, int bottom, int x0, int x1) const
++    {
++        if (x0<0) x0=0;
++        if (x1>width) x1=width;
++        if (x0>=x1) return false;
++        const int a=x0>>5, b=(x1-1)>>5;
++        const uint32_t left=Mask(x0&31,32), right=Mask(0,((x1-1)&31)+1);
++        if (a==b) {
++            const uint32_t mask=left&right;
++            for (int y=top;y<bottom;++y)
++                if (~bits[size_t(y)*words+a]&mask) return true;
++        } else {
++            for (int y=top;y<bottom;++y) {
++                const auto* line=bits.data()+size_t(y)*words;
++                if ((~line[a]&left) || (~line[b]&right)) return true;
++                for (int w=a+1;w<b;++w)
++                    if (~line[w]) return true;
++            }
++        }
++        return false;
++    }
++
+ 	// the open runs of x0..x1 (clamped), left to right, given to collect(x0, x1)
+ 	template<typename Collect>
+ 	void OpenRuns(int y, int x0, int x1, Collect collect) const
+diff --git a/vita/VitaClipperPolygon.h b/vita/VitaClipperPolygon.h
+index cbfc88d..b237d5c 100644
+--- a/vita/VitaClipperPolygon.h
++++ b/vita/VitaClipperPolygon.h
+@@ -25,6 +25,8 @@ bool BspClipper::VitaCheckPolygon(const vec3* vertices, uint32_t count, bool sol
+ 	VITA_LAP_START;
+ 
+ 	int n = (int)count;
++    const bool mainPlane = PortalPlane.x==0.f && PortalPlane.y==0.f &&
++                           PortalPlane.z==0.f && PortalPlane.w==1.f;
+ 	if (VitaStrip)
+ 	{
+ 		// A strip's clipper (parallel_vis): wholly on the outer side of one edge of its wedge, it is not in its columns
+@@ -67,7 +69,7 @@ bool BspClipper::VitaCheckPolygon(const vec3* vertices, uint32_t count, bool sol
+ 			continue;
+ 		}
+ 		bufferA[i].position = VitaMulPoint(WorldToProjection, vertices[i].x, vertices[i].y, vertices[i].z);   // #213
+-		bufferA[i].clipDistance = dot(PortalPlane, vec4(vertices[i], 1.0f));
++		bufferA[i].clipDistance = mainPlane ? 1.f : dot(PortalPlane, vec4(vertices[i], 1.0f));
+ 		if (p >= 0)
+ 		{
+ 			if ((size_t)p >= VitaPointStamp.size())
+@@ -100,7 +102,7 @@ bool BspClipper::VitaCheckPolygon(const vec3* vertices, uint32_t count, bool sol
+ 
+ 	ClipVertex* input = bufferA;
+ 	ClipVertex* output = bufferB;
+-	for (int plane = 0; plane < 6; plane++)
++	for (int plane = 0; plane < (mainPlane ? 5 : 6); plane++)
+ 	{
+ 		bool inside = true;
+ 		for (int i = 0; i < n; i++)
+@@ -118,7 +120,7 @@ bool BspClipper::VitaCheckPolygon(const vec3* vertices, uint32_t count, bool sol
+ 		for (int i = 0; i < n && m + 2 <= MaxVertices; i++)
+ 		{
+ 			const ClipVertex& a = input[i];
+-			const ClipVertex& b = input[(i + 1) % n];
++			const ClipVertex& b = input[i+1==n ? 0 : i+1];
+ 			const float da = distance(a, plane);
+ 			const float db = distance(b, plane);
+ 			if (da >= 0.0f)
+@@ -172,7 +174,9 @@ bool BspClipper::VitaCheckPolygon(const vec3* vertices, uint32_t count, bool sol
+ 		const int16_t boxLeft = (int16_t)std::clamp((int)std::floor(minX + 0.5f) - 1, 0, ViewportWidth);
+ 		const int16_t boxRight = (int16_t)std::clamp((int)(maxX + 0.5f) + 2, 0, ViewportWidth);
+ 		bool open = false;
+-		if (boxLeft < boxRight)
++		if (VitaUseBits)
++            open = VitaBits.AnyOpen(top,bottom,boxLeft,boxRight);
++        else if (boxLeft < boxRight)
+ 			for (int y = top; y < bottom && !open; y++)
+ 				open = IsVisible((int16_t)y, boxLeft, boxRight);
+ 		static const bool check = VitaConfigInt("clip_check", 0) != 0;   // clip_check=1: the full way too, it must find nothing
+@@ -198,7 +202,8 @@ bool BspClipper::VitaCheckPolygon(const vec3* vertices, uint32_t count, bool sol
+ 	for (int i = 0; i < n; i++)
+ 	{
+ 		float x0 = sx[i], y0 = sy[i];
+-		float x1 = sx[(i + 1) % n], y1 = sy[(i + 1) % n];
++		const int next = i+1==n ? 0 : i+1;
++        float x1 = sx[next], y1 = sy[next];
+ 		if (y0 == y1)
+ 			continue;
+ 		if (y1 < y0)
+@@ -232,7 +237,10 @@ bool BspClipper::VitaCheckPolygon(const vec3* vertices, uint32_t count, bool sol
+ 		const int16_t x0 = std::clamp((int16_t)lineMin[y], keepLeft, clipRight);
+ 		const int16_t x1 = std::clamp((int16_t)lineMax[y], (int16_t)0, keepRight);
+ 		if (x0 < x1)
+-			result |= DrawSpan((int16_t)y, x0, x1, solid);
++			{
++            result |= DrawSpan((int16_t)y, x0, x1, solid);
++            if (result && !solid) break; // Read-only visibility test, no fills or portal collection.
++        }
+ 	}
+ 	VITA_LAP(ClipSpans);
+ 	if (vitaClaimedHidden)
 diff --git a/vita/VitaParallelVis.inc b/vita/VitaParallelVis.inc
 index a779a46..bdf1843 100644
 --- a/vita/VitaParallelVis.inc

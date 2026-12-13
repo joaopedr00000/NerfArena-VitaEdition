@@ -22,7 +22,7 @@ def extract(path, target, begin, end):
 
 
 def compile_test(name, *flags):
-    exe = out / name
+    exe = out / Path(name).name
     subprocess.run([
         "g++", "-std=c++20", "-O1", "-g", "-pthread", "-fno-omit-frame-pointer", "-no-pie",
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
@@ -55,11 +55,25 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith("RCFG_")}
     subprocess.run([routes], check=True, cwd=out, timeout=60, env=env)
 
+    # Compare the pinned and the patched polygon rasterizers on identical input.
+    original = subprocess.check_output(["git", "show", "HEAD:VitaClipperPolygon.h"],
+                                       cwd=vita, text=True)
+    start, end = "bool BspClipper::VitaCheckPolygon(", "// vis_threads"
+    original = original[original.index(start):original.index(end, original.index(start))]
+    (out / "OldPolygon.h").write_text(original.replace(start, "bool BspClipper::Original("))
+    extract(vita / "VitaClipperPolygon.h", "NewPolygon.h", start, end)
+    subprocess.run([compile_test("clip")], cwd=out, check=True, timeout=60)
+    subprocess.run([compile_test("../../tools/test_scene")], cwd=out, check=True, timeout=60)
+
     metrics = (vita / "NerfFrameMetrics.h").read_text()
     for header in ("VitaConfig.h", "NerfSessionLog.h"):
         metrics = metrics.replace(f'#include "{header}"', "")
     (out / "HostMetrics.h").write_text(metrics)
     log = subprocess.check_output([compile_test("metrics")], cwd=out, text=True, timeout=30)
+    spikes = [line for line in log.splitlines() if "[RENDER_SPIKE]" in line]
+    assert len(spikes) == 2
+    assert all(line.endswith("visibility_us=1200 opaque_us=2300 actors_us=1700 "
+                             "canvas_actor_us=800 light_rebuild_us=1250") for line in spikes)
     report = analyze(log, fps=60)
     cost = report["render_cost"]
     assert cost["complete"] and cost["frames"] == 1800
