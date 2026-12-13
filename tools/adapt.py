@@ -4401,3 +4401,39 @@ assert "gpu_vertex_cache=1" in cfg.read_text()
 assert "gpu_classic_mesh=1" in cfg.read_text()
 assert "lab_autorun=" not in cfg.read_text()
 print("B30: LAB05 small exact VBO trial, normal game, clean display name, no forced bots or clocks.")
+
+
+# B32 tester-only build: two promising LAB06 candidates, no lab code.
+# Keep normal gameplay, original bot AI and GPU pipeline. The 30 FPS
+# ceiling is specific to this branch, including menus and config overrides.
+replace(fc,"nerfFastFunctions[256]","nerfFastFunctions[1024]")
+replace(fc,"VitaFuncKeyHash{}(key)&255","VitaFuncKeyHash{}(key)&1023")
+# Same owned file-cache release boundary as LAB06 MEM_TRAVEL.
+replace(filecpp,"    const size_t limit=std::min(NerfCacheBudget::RetainLimit(),\n        NerfCacheBudget::Allowance()+FileImpl::slurpedNow);",
+    """    const size_t beforeFlush=FileImpl::slurpedNow;
+    const size_t limit=0;""")
+replace(filecpp,'    NerfAssetPrefetch::Trim();',
+    '''    NerfAssetPrefetch::Trim();
+    NerfSessionLog::Write("MEM_TRAVEL","file_cache_before="+std::to_string(beforeFlush)+
+        " file_cache_after="+std::to_string(FileImpl::slurpedNow),true);''')
+replace(cfg,"fps_lock=60","fps_lock=30")
+replace(main,'args.push_back("--fps=60");','args.push_back("--fps=30");')
+# Force the built-in two-refresh pacing path even if the config is edited.
+# Keep VSync on; no simulation time scaling or skipped tick callbacks.
+replace(rd,"settings.fpsLock = settings.fpsLock == 30 ? 30 : 60;",
+    "settings.fpsLock = 30;\n\tsettings.vsync = true;")
+replace(rd,"const int swapInterval = !settings.vsync ? 0 : (settings.fpsLock == 30 && statSurfaces > 0 ? 2 : 1);",
+    "const int swapInterval = 2;")
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B30.cfg","render-B32-30fps.cfg"))
+replace(main,"nerfvita B30: main started","nerfvita B32-30fps: main started")
+replace(main,"B30 profile: ux0:data/nerfvita/render-B32-30fps.cfg","B32-30fps profile: ux0:data/nerfvita/render-B32-30fps.cfg")
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("B30-SmallExactVBO","B32-30FPS-MemScript").replace("nerf-B30","nerf-B32-30fps"))
+main.write_text(main.read_text().replace("nerf-B30","nerf-B32-30fps"))
+replace(cmake,'"00.30"','"00.32"')
+assert 'fps_lock=30' in cfg.read_text()
+assert 'benchmark_bots=-1' in cfg.read_text()
+assert 'lab_autorun=' not in cfg.read_text()
+assert 'gpu_vbo_min_vertices=12' in cfg.read_text()
+print("B32 tester-only: 30 FPS VSync pacing, 1024-entry VM front cache, whole-file cache release on travel.")
