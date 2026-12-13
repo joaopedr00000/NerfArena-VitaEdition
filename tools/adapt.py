@@ -5499,3 +5499,147 @@ replace(p,"std::count(row.begin(),row.end(),',')!=26","std::count(row.begin(),ro
 # New experimental cache is not allowed to replace live game paths.
 # Four-bot control returns to the original B30 thresholds.
 print("LAB06 final: 19 phases, 38 measured minutes, population eligibility in CSV, combined scaling 0-16, 8/16 B30 controls, 55-minute frame-boundary cap.")
+
+
+# LAB07: one short automated screening suite. B30-like control inherited
+# from LAB06, not a B36 control. No changes to the normal game.
+replace(cmake,'"01.05"','"01.06"')
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-LAB06.cfg","render-LAB07.cfg")
+        .replace("workload-LAB06.pending","workload-LAB07.pending")
+        .replace("gpu-LAB06-trial.pending","gpu-LAB07-trial.pending")
+        .replace("vbo-LAB06-trial.pending","vbo-LAB07-trial.pending"))
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("LAB06-B31","LAB07-B37").replace("nerf-lab06","nerf-lab07"))
+main.write_text(main.read_text().replace("Performance LAB06: main started","Performance LAB07: main started")
+    .replace("nerf-lab06.log","nerf-lab07.log").replace("LAB06 profile:","LAB07 profile:"))
+replace(cfg,"lab_seconds=120","lab_seconds=80")
+replace(cfg,"lab_warmup_seconds=20","lab_warmup_seconds=15")
+p=vita/"NerfLab05Plan.h"
+p.write_text(r'''#pragma once
+namespace NerfLab05Plan {
+inline constexpr int Count=11;
+inline constexpr const char* Names[Count]={
+    "CONTROL_A","GPU_EXACT_RESIDENT","VM_NATIVE_PARAM_PASS",
+    "NAV_EXACT_SPATIAL","LIGHT_PARALLEL_CACHE","HUD_EXACT_LOOKUP",
+    "ASSET_LOAD_PREWARM","PURE_COARSE_WORKERS","MEM_TRAVEL_FLUSH",
+    "COMBINED","CONTROL_B"
+};
+inline constexpr int Profiles[Count]={16,25,26,27,18,20,19,22,23,32,16};
+inline constexpr int Bots[Count]={4,4,4,4,4,4,4,4,4,4,4};
+inline constexpr unsigned MaxRetries=0;
+inline constexpr unsigned MaxSeconds=1200;
+}
+''')
+p=vita/"NerfLabSwitch.h"
+replace(p,"return p==id || p==24;",
+    "return p==id || p==24 || p==32 || (p==26 && id==21) || (p==27 && id==17);")
+replace(p,"if(p==22 || p==24){","if(p==22 || p==24 || p==32){")
+# GPU: use the previously allocated 32-slot storage consistently,
+# only 8 slots for baseline. Never delete an in-flight VBO; existing
+# map teardown and exact byte verification remain the safety boundary.
+replace(rd,"    for(unsigned i=0;i<8;++i){\n        const unsigned slot=NerfLabSwitch::Trial(20)?(i==0?nerfVboLastHit:(i<=nerfVboLastHit?i-1:i)):i;",
+    """    const unsigned slots=NerfLabSwitch::Trial(25)?32u:8u;
+    const unsigned lastHit=nerfVboLastHit%slots;
+    for(unsigned i=0;i<slots;++i){
+        const unsigned slot=NerfLabSwitch::Trial(20)?(i==0?lastHit:(i<=lastHit?i-1:i)):i;""")
+replace(rd,"for(unsigned i=0;i<32;++i){\n        auto& e=nerfVbo[(nerfVboNext+i)&31u];",
+    "for(unsigned i=0;i<slots;++i){\n        auto& e=nerfVbo[(nerfVboNext+i)%slots];")
+replace(rd,"nerfVboNext=(nerfVboNext+i+1)&31u;break;",
+    "nerfVboNext=(nerfVboNext+i+1)%slots;break;")
+# VM: native C++ specialization of argument marshalling, not AOT.
+# No new interpreter semantics; avoid creating unused local expressions.
+# Existing 1024-entry exact front cache is active in the same phase.
+s=framevm.read_text()
+a=s.index("ExpressionValue Frame::Call(UFunction* func,")
+b=s.index("ExpressionValue Frame::CallNative(",a)
+body=s[a:b]
+old="\t\t\tExpressionValue lvalue = ExpressionValue::Variable(frame.Variables, prop);\n\t\t\tif (AllFlags(prop->PropFlags, PropertyFlags::Parm))\n\t\t\t{"
+assert body.count(old)==1
+body=body.replace(old,'''            const bool parm=AllFlags(prop->PropFlags, PropertyFlags::Parm);
+            if(NerfLabSwitch::Trial(26) && !parm)continue;
+            ExpressionValue lvalue = ExpressionValue::Variable(frame.Variables, prop);
+            if(parm)
+            {''')
+old="\t\t\tExpressionValue lvalue = ExpressionValue::Variable(frame.Variables, prop);\n\n\t\t\tif (AllFlags(prop->PropFlags, PropertyFlags::Parm | PropertyFlags::OutParm) && argindex < args.size())\n\t\t\t{\n\t\t\t\targs[argindex].Store(lvalue);\n\t\t\t}"
+assert body.count(old)==1
+body=body.replace(old,'''            if(NerfLabSwitch::Trial(26)){
+                if(AllFlags(prop->PropFlags, PropertyFlags::Parm | PropertyFlags::OutParm) && argindex < args.size()){
+                    auto lvalue=ExpressionValue::Variable(frame.Variables,prop);
+                    args[argindex].Store(lvalue);
+                }
+            }else{
+                ExpressionValue lvalue=ExpressionValue::Variable(frame.Variables,prop);
+                if(AllFlags(prop->PropFlags, PropertyFlags::Parm | PropertyFlags::OutParm) && argindex < args.size())
+                    args[argindex].Store(lvalue);
+            }''')
+framevm.write_text(s[:a]+body+s[b:])
+# NAV: only exact static world/ray caches and numeric route cache.
+# No dynamic actors cached; no shortened routes or skipped AI.
+replace(trace,"NerfLabSwitch::profile.load(std::memory_order_relaxed)==14 && NerfFrameMetrics::navDepth!=0",
+    "(NerfLabSwitch::profile.load(std::memory_order_relaxed)==14 || NerfLabSwitch::Trial(27)) && NerfFrameMetrics::navDepth!=0") if False else None
+s=trace.read_text()
+old="NerfLabSwitch::profile.load(std::memory_order_relaxed)==14 && NerfFrameMetrics::navDepth!=0"
+assert s.count(old)==2
+trace.write_text(s.replace(old,"(NerfLabSwitch::profile.load(std::memory_order_relaxed)==14 || NerfLabSwitch::Trial(27)) && NerfFrameMetrics::navDepth!=0"))
+# Match the requested normal native display and frame ceiling in every phase.
+if re.search(r"(?m)^vsync=",cfg.read_text()):
+    cfg.write_text(re.sub(r"(?m)^vsync=.*$","vsync=0",cfg.read_text()))
+else:
+    cfg.write_text(cfg.read_text()+"vsync=0\n")
+replace(rd,"settings.fpsLock = settings.fpsLock == 30 ? 30 : 60;",
+    "settings.fpsLock = 60;\n\tsettings.vsync = false;")
+replace(rd,"const int swapInterval = !settings.vsync ? 0 : (settings.fpsLock == 30 && statSurfaces > 0 ? 2 : 1);",
+    "const int swapInterval = 0;")
+(vita/"Nerf60Pacer.h").write_text(r'''#pragma once
+#include <cstdint>
+namespace Nerf60Pacer {
+inline constexpr uint64_t PeriodUs=16667;
+inline uint64_t Remaining(uint64_t previous,uint64_t now){
+    if(!previous || now<previous || now-previous>=PeriodUs)return 0;
+    return PeriodUs-(now-previous);
+}
+}
+''')
+replace(loop,'#include "NerfFrameMetrics.h"','#include "NerfFrameMetrics.h"\n#include "Nerf60Pacer.h"\n#include <psp2/kernel/threadmgr.h>')
+replace(loop,"uint64_t nerfReadBytes=0,nerfReadUs=0;",
+    '''static uint64_t nerfPreviousFrameStart=0;
+        uint64_t nerfPaceNow=NerfFrameMetrics::Now();
+        while(const uint64_t remaining=Nerf60Pacer::Remaining(nerfPreviousFrameStart,nerfPaceNow)){
+            sceKernelDelayThread(static_cast<unsigned>(remaining));
+            nerfPaceNow=NerfFrameMetrics::Now();
+        }
+        nerfPreviousFrameStart=nerfPaceNow;
+        uint64_t nerfReadBytes=0,nerfReadUs=0;''')
+# One run, no automatic retries after a map change. Absolute cap is
+# checked at frame boundaries; a synchronous load cannot be interrupted.
+p=vita/"NerfLabRunner.h"
+p.write_text(p.read_text().replace("lab06-results","lab07-results").replace("lab06-plan.txt","lab07-plan.txt")
+    .replace("LAB06-PLAN-1","LAB07-PLAN-1").replace("LAB06_DETAIL","LAB07_DETAIL"))
+replace(p,'VitaConfigInt("lab_seconds",120),60,180','VitaConfigInt("lab_seconds",80),60,80')
+replace(p,'VitaConfigInt("lab_warmup_seconds",20),5,120','VitaConfigInt("lab_warmup_seconds",15),5,15')
+# Explicitly retain the existing motion/population checks. Host asserts
+# exercise the exact new plan and switches, not hardware performance.
+s=test.read_text()
+a=s.index("    assert(NerfLab05Plan::Count==19")
+b=s.index("    NerfLabSwitch::profile.store(15);",a)
+s=s[:a]+r'''    assert(NerfLab05Plan::Count==11 && NerfLab05Plan::MaxRetries==0);
+    assert(NerfLab05Plan::MaxSeconds==1200);
+    assert(NerfLab05Plan::Profiles[0]==16 && NerfLab05Plan::Profiles[10]==16);
+    for(int i=0;i<NerfLab05Plan::Count;++i)assert(NerfLab05Plan::Bots[i]==4);
+    NerfLabSwitch::profile.store(32);
+    for(int i:{18,19,20,21,22,23,25,26,27})assert(NerfLabSwitch::Trial(i));
+    NerfLabSwitch::profile.store(26);assert(NerfLabSwitch::Trial(21)&&!NerfLabSwitch::Trial(25));
+    NerfLabSwitch::profile.store(16);assert(!NerfLabSwitch::Trial(27));
+'''+s[b:]
+# The unchanged LAB06 host fixture also checks legacy profile 15.
+test.write_text(s.replace('#include "NerfLab05Plan.h"','#include "NerfLab05Plan.h"\n#include "Nerf60Pacer.h"'))
+replace(test,"    return 0;\n}",r'''    assert(Nerf60Pacer::Remaining(100,100)==16667);
+    assert(Nerf60Pacer::Remaining(100,16767)==0);
+    assert(Nerf60Pacer::Remaining(100,40000)==0);
+    return 0;
+}''')
+assert "lab_seconds=80" in cfg.read_text()
+assert "lab_warmup_seconds=15" in cfg.read_text()
+assert "vsync=0" in cfg.read_text()
+print("LAB07: 11 profiles, 80s measured + 15s warmup each, 1045s planned plus loads; 1200s frame-boundary cap. Screening, not full renderer/AOT/BVH/PGO overhaul.")
