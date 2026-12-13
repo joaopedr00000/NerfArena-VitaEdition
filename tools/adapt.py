@@ -4897,3 +4897,138 @@ assert "fps_lock=60" in cfg.read_text()
 assert "vsync=0" in cfg.read_text()
 assert "const int swapInterval = 0;" in rd.read_text()
 print("Next build: software 60 FPS maximum, pre-input pacing, no VSync, no catch-up bursts.")
+
+
+# B35 stability-first experiment. Restore pre-B32 bounded file retention
+# and legacy scheduling; retain the exact VM/HUD cache and GPU fast paths.
+# The independent 60 FPS pacer above is the only new frame-rate ceiling.
+replace(cfg,"native_lanes=1","native_lanes=0")
+replace(jobs,'VitaConfigInt("native_lanes",1)','VitaConfigInt("native_lanes",0)')
+replace(filecpp,"    const size_t limit=0;",
+    """    static const bool forceFlush=VitaConfigInt("mem_travel_flush",0)!=0;
+    const size_t limit=forceFlush?0:std::min(NerfCacheBudget::RetainLimit(),
+        NerfCacheBudget::Allowance()+FileImpl::slurpedNow);""")
+cfg.write_text(cfg.read_text()+"mem_travel_flush=0\n")
+# Reuse only numeric graph workspaces between synchronous route calls.
+# Never retain node pointers or depend on a previous route's validity.
+# Recursive calls allocate independent storage; join before recycling.
+replace(pathfile,"    std::vector<NerfRouteSolver::Q> heap;",
+    r'''    std::vector<NerfRouteSolver::Q> heap;
+    struct Scratch {
+        std::vector<unsigned> offsets,seeds;
+        std::vector<NerfRouteSolver::Edge> edges;
+        std::vector<NerfRouteSolver::Q> heap;
+        NerfRouteSolver::Result result;
+        bool busy=false;
+    };
+    static Scratch& Workspace(){static Scratch w;return w;}
+    bool borrowed=false;
+    void SwapWorkspace(Scratch& w){
+        offsets.swap(w.offsets);seeds.swap(w.seeds);edges.swap(w.edges);
+        heap.swap(w.heap);result.distance.swap(w.result.distance);
+        result.parent.swap(w.result.parent);
+    }
+    NerfInventoryRoutes(){
+        auto& w=Workspace();
+        if(!w.busy){
+            w.busy=true;borrowed=true;SwapWorkspace(w);
+        }
+    }
+    NerfInventoryRoutes(const NerfInventoryRoutes&)=delete;
+    NerfInventoryRoutes& operator=(const NerfInventoryRoutes&)=delete;
+    void RecycleWorkspace(){
+        if(!borrowed)return;
+        auto& w=Workspace();
+        offsets.clear();seeds.clear();edges.clear();heap.clear();
+        result.distance.clear();result.parent.clear();
+        const size_t bytes=(offsets.capacity()+seeds.capacity())*sizeof(unsigned)
+            +edges.capacity()*sizeof(NerfRouteSolver::Edge)+heap.capacity()*sizeof(NerfRouteSolver::Q)
+            +result.distance.capacity()*sizeof(int64_t)+result.parent.capacity()*sizeof(int);
+        if(bytes<=4u*1024u*1024u && NerfCacheBudget::Headroom()>=NerfCacheBudget::Reserve())
+            SwapWorkspace(w);
+        w.busy=false;
+    }''')
+replace(pathfile,"    ~NerfInventoryRoutes(){Finish();}",
+    "    ~NerfInventoryRoutes(){Finish();RecycleWorkspace();}")
+# HUD and weapon overlays both load assets. Extend the existing learned
+# manifest to overlays, without skipping draw calls or callbacks.
+p=vita/"NerfHudWarm.h"
+replace(p,"    Scope(){active=true;}\n    ~Scope(){active=false;}",
+    "    bool previous=active;\n    Scope(){active=true;}\n    ~Scope(){active=previous;}")
+replace(render,"{ NerfFrameMetrics::Scope perf(NerfFrameMetrics::renderOverlays); VITA_TIMER(Overlays); RenderOverlays(); }",
+    "{ NerfHudWarm::Scope warm; NerfFrameMetrics::Scope perf(NerfFrameMetrics::renderOverlays); VITA_TIMER(Overlays); RenderOverlays(); }")
+# Skip individually oversized entries, but preserve aggregate limits.
+# Time check between exports; not an interruptible two-second deadline.
+replace(p,"        if(done>=count || size_t(v.bytes)>limit-bytes || !NerfCacheBudget::CanAllocate(v.bytes))break;",
+    """        if(done>=count || NerfFrameMetrics::Now()-start>=2000000u)break;
+        if(size_t(v.bytes)>limit-bytes || !NerfCacheBudget::CanAllocate(v.bytes))continue;""")
+# Low-volume aggregate attribution for the actual serial navigation cost.
+(vita/"NerfRouteStage.h").write_text(r'''#pragma once
+#include "NerfFrameMetrics.h"
+namespace NerfRouteStage {
+struct Stats {
+    uint64_t endpoints=0,endpointUs=0,inventory=0,noEndpoints=0,
+        builds=0,buildUs=0,invalid=0,cacheHits=0,small=0,
+        busy=0,workerOff=0,dispatchFailed=0,submitted=0,edgeTotal=0;
+};
+inline Stats stats;
+}
+''')
+replace(pathfile,'#include "NerfRouteSolver.h"','#include "NerfRouteSolver.h"\n#include "NerfRouteStage.h"')
+replace(pathfile,'NerfNavDetail::Scope navDetail(this,"MarkReachableNavEndPoints");',
+    '''NerfNavDetail::Scope navDetail(this,"MarkReachableNavEndPoints");
+    ++NerfRouteStage::stats.endpoints;
+    NerfFrameMetrics::Scope endpointCost(NerfRouteStage::stats.endpointUs);''')
+# Only inventory function early-return attribution, not other path APIs.
+s=pathfile.read_text()
+a=s.index("UObject* UPawn::FindBestInventoryPath(bool predictRespawns, float& outBestWeight)")
+body=s[a:]
+old="if (!MarkReachableNavEndPoints())\n\t{"
+assert body.count(old)==1
+body=body.replace(old,"++NerfRouteStage::stats.inventory;\n    "+old+"\n        ++NerfRouteStage::stats.noEndpoints;",1)
+pathfile.write_text(s[:a]+body)
+replace(pathfile,"    bool Build(UPawn* pawn) {",
+    """    bool Build(UPawn* pawn) {
+        ++NerfRouteStage::stats.builds;
+        NerfFrameMetrics::Scope buildCost(NerfRouteStage::stats.buildUs);""")
+replace(pathfile,"        if(CacheEnabled() && Cache().Find(offsets,edges,seeds,result)){",
+    """        NerfRouteStage::stats.edgeTotal+=edges.size();
+        if(CacheEnabled() && Cache().Find(offsets,edges,seeds,result)){
+            ++NerfRouteStage::stats.cacheHits;""")
+replace(pathfile,"        if(worker && edges.size()>=minimum && !VitaJobs::asyncActive){",
+    """        if(!worker)++NerfRouteStage::stats.workerOff;
+        else if(edges.size()<minimum)++NerfRouteStage::stats.small;
+        else if(VitaJobs::asyncActive)++NerfRouteStage::stats.busy;
+        if(worker && edges.size()>=minimum && !VitaJobs::asyncActive){""")
+replace(pathfile,"            usedWorker=pending;",
+    """            usedWorker=pending;
+            if(pending)++NerfRouteStage::stats.submitted;
+            else ++NerfRouteStage::stats.dispatchFailed;""")
+replace(pathfile,"    const auto graphUs=NerfFrameMetrics::Now()-routeStart;",
+    """    if(routeMode!=0 && !sharedRoutes.valid)++NerfRouteStage::stats.invalid;
+    const auto graphUs=NerfFrameMetrics::Now()-routeStart;""")
+replace(rd,'#include "VitaJobs.h"','#include "VitaJobs.h"\n#include "NerfRouteStage.h"')
+replace(rd,"            LogMessage(native);",
+    '''            LogMessage(native);
+            const auto rs=NerfRouteStage::stats;
+            NerfRouteStage::stats={};
+            LogMessage("ROUTE_STAGE endpoints="+std::to_string(rs.endpoints)+
+                " endpoint_us="+std::to_string(rs.endpointUs)+" inventory="+std::to_string(rs.inventory)+
+                " no_endpoints="+std::to_string(rs.noEndpoints)+" builds="+std::to_string(rs.builds)+
+                " build_us="+std::to_string(rs.buildUs)+" invalid="+std::to_string(rs.invalid)+
+                " cache_hits="+std::to_string(rs.cacheHits)+" small="+std::to_string(rs.small)+
+                " busy="+std::to_string(rs.busy)+" worker_off="+std::to_string(rs.workerOff)+
+                " dispatch_failed="+std::to_string(rs.dispatchFailed)+" submitted="+std::to_string(rs.submitted)+
+                " edges="+std::to_string(rs.edgeTotal));''')
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B34.cfg","render-B35.cfg"))
+replace(main,"nerfvita B34: main started","nerfvita B35: main started")
+replace(main,"B34 profile: ux0:data/nerfvita/render-B35.cfg","B35 profile: ux0:data/nerfvita/render-B35.cfg")
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("B34-NativeLanes","B35-Stability").replace("nerf-B34","nerf-B35"))
+main.write_text(main.read_text().replace("nerf-B34","nerf-B35"))
+replace(cmake,'"00.34"','"00.35"')
+assert "native_lanes=0" in cfg.read_text()
+assert "native_walk_origin=0" in cfg.read_text()
+assert "benchmark_bots=-1" in cfg.read_text()
+print("B35: stability-first normal test, 60 FPS software cap, bounded route scratch, adaptive retention, overlay learning and route attribution.")
