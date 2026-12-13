@@ -324,6 +324,125 @@ index 815956c..896c119 100644
  	const vec3& WorldNormal() const { return normal; }
  
  	void CalcWorldLocations(Coords MapCoords, const LightMapIndex& lmindex);
+diff --git a/src/engine/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Path.cpp b/src/engine/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Path.cpp
+index 88e2d7c..8a33cb3 100644
+--- a/src/engine/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Path.cpp
++++ b/src/engine/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Path.cpp
+@@ -6,6 +6,7 @@
+ #include "NerfNavDetail.h"
+ #include "NerfIncomingIndex.h"
+ #include "NerfRouteSolver.h"
++#include "route_index.h"
+ #include "NerfRouteStage.h"
+ #include "NerfReachBatch.h"
+ #include "VitaJobs.h"
+@@ -436,12 +437,18 @@ UNavigationPoint* UPawn::FindClosestNavPoint(vec3 location)
+ namespace {
+ struct NerfInventoryRoutes {
+     std::vector<UNavigationPoint*> nodes;
+-    std::unordered_map<UNavigationPoint*,unsigned> ids;
++    struct Link {unsigned from,to;int32_t cost;};
++    NerfRoute::Index ids;
++    std::vector<Link> links;
++    std::vector<unsigned> cursor, reverse;
+     NerfRouteSolver::Result result;
+     std::vector<unsigned> offsets,seeds;
+     std::vector<NerfRouteSolver::Edge> edges;
+     std::vector<NerfRouteSolver::Q> heap;
+     struct Scratch {
++        NerfRoute::Index ids;
++        std::vector<Link> links;
++        std::vector<unsigned> cursor, reverse;
+         std::vector<unsigned> offsets,seeds;
+         std::vector<NerfRouteSolver::Edge> edges;
+         std::vector<NerfRouteSolver::Q> heap;
+@@ -451,6 +458,7 @@ struct NerfInventoryRoutes {
+     static Scratch& Workspace(){static Scratch w;return w;}
+     bool borrowed=false;
+     void SwapWorkspace(Scratch& w){
++        ids.swap(w.ids);links.swap(w.links);cursor.swap(w.cursor);reverse.swap(w.reverse);
+         offsets.swap(w.offsets);seeds.swap(w.seeds);edges.swap(w.edges);
+         heap.swap(w.heap);result.distance.swap(w.result.distance);
+         result.parent.swap(w.result.parent);
+@@ -468,7 +476,9 @@ struct NerfInventoryRoutes {
+         auto& w=Workspace();
+         offsets.clear();seeds.clear();edges.clear();heap.clear();
+         result.distance.clear();result.parent.clear();
+-        const size_t bytes=(offsets.capacity()+seeds.capacity())*sizeof(unsigned)
++        links.clear();cursor.clear();reverse.clear();
++        const size_t bytes=ids.bytes()+links.capacity()*sizeof(Link)
++            +(offsets.capacity()+seeds.capacity()+cursor.capacity()+reverse.capacity())*sizeof(unsigned)
+             +edges.capacity()*sizeof(NerfRouteSolver::Edge)+heap.capacity()*sizeof(NerfRouteSolver::Q)
+             +result.distance.capacity()*sizeof(int64_t)+result.parent.capacity()*sizeof(int);
+         if(bytes<=4u*1024u*1024u && NerfCacheBudget::Headroom()>=NerfCacheBudget::Reserve())
+@@ -506,13 +516,11 @@ struct NerfInventoryRoutes {
+         radius=int(pawn->CollisionRadius());height=int(pawn->CollisionHeight());player=pawn->bIsPlayer();
+         const auto& specs=pawn->XLevel()->ReachSpecs;
+         for(auto* n=pawn->Level()->NavigationPointList();n;n=n->nextNavigationPoint()){
+-            if(nodes.size()>=8192 || !ids.emplace(n,unsigned(nodes.size())).second)return false;
++            if(nodes.size()>=NerfRoute::Index::limit)return false;
+             nodes.push_back(n);
+         }
+-        if(nodes.empty() || specs.size()>65536)return false;
++        if(nodes.empty() || specs.size()>65536 || !ids.build(nodes))return false;
+         offsets.assign(nodes.size()+1,0);
+-        struct Link {unsigned from,to;int32_t cost;};
+-        std::vector<Link> links;
+         links.reserve(specs.size());
+         for(unsigned to=0;to<nodes.size();++to){
+             auto* n=nodes[to];
+@@ -527,16 +535,16 @@ struct NerfInventoryRoutes {
+                 // Negative/zero edges and missing linked nodes retain
+                 // the historical algorithm instead of changing semantics.
+                 if(s.distance<=0)return false;
+-                auto it=ids.find(s.startActor);
+-                if(it==ids.end())return false;
+-                links.push_back({it->second,to,s.distance});
++                const unsigned from=ids.find(nodes,s.startActor);
++                if(from==NerfRoute::Index::limit)return false;
++                links.push_back({from,to,s.distance});
+                 if(links.size()>131072)return false;
+-                ++offsets[it->second+1];
++                ++offsets[from+1];
+             }
+         }
+         if(seeds.empty())return false;
+         for(size_t i=1;i<offsets.size();++i)offsets[i]+=offsets[i-1];
+-        auto cursor=offsets;
++        cursor=offsets;
+         edges.resize(links.size());
+         for(const auto& e:links)edges[cursor[e.from]++]={e.to,e.cost};
+         NerfRouteStage::stats.edgeTotal+=edges.size();
+@@ -546,7 +554,7 @@ struct NerfInventoryRoutes {
+         }
+         NerfRouteSolver::Prepare(result,heap,nodes.size(),edges.size(),seeds.size());
+         static const bool worker=VitaConfigInt("inventory_route_worker",1)!=0;
+-        static const size_t minimum=size_t(std::clamp(VitaConfigInt("inventory_worker_min_edges",2048),256,65536));
++        static const size_t minimum=size_t(std::clamp(VitaConfigInt("inventory_worker_min_edges",768),256,65536));
+         solveBegin=NerfFrameMetrics::Now();
+         if(!worker)++NerfRouteStage::stats.workerOff;
+         else if(edges.size()<minimum)++NerfRouteStage::stats.small;
+@@ -570,9 +578,8 @@ struct NerfInventoryRoutes {
+         Finish();
+         if(!valid || radius!=int(pawn->CollisionRadius()) || height!=int(pawn->CollisionHeight()) ||
+            player!=bool(pawn->bIsPlayer()))return false;
+-        const auto it=ids.find(target);
+-        if(it==ids.end())return false;
+-        unsigned i=it->second;
++        const unsigned i=ids.find(nodes,target);
++        if(i==NerfRoute::Index::limit)return false;
+         const auto d=result.distance[i];
+         if(d==NerfRouteSolver::Inf){
+             static const bool skip=VitaConfigInt("inventory_skip_unreachable",1)!=0;
+@@ -583,7 +590,7 @@ struct NerfInventoryRoutes {
+         distance=int32_t(d);
+         // Original special case: target already directly reachable.
+         if(target->bEndPoint()){path.push_back(target);distance=0;return true;}
+-        std::vector<unsigned> reverse;
++        reverse.clear();
+         for(int p=result.parent[i];p>=0;p=result.parent[p]){
+             if(reverse.size()>=nodes.size())return false;
+             reverse.push_back(unsigned(p));
 diff --git a/src/engine/SurrealEngine/Render/RenderScene.cpp b/src/engine/SurrealEngine/Render/RenderScene.cpp
 index 0a22eec..4c382b4 100644
 --- a/src/engine/SurrealEngine/Render/RenderScene.cpp
@@ -517,8 +636,37 @@ index c2d6e5b..d04dc79 100644
      virtual bool NerfGpuTriangle(SceneNode*,TextureInfo&,const NerfGpuVertex*,uint32_t) { return false; }
      virtual void NerfGpuEnd() {}
  
+diff --git a/src/engine/SurrealEngine/Utils/File.cpp b/src/engine/SurrealEngine/Utils/File.cpp
+index ff7921f..560316a 100644
+--- a/src/engine/SurrealEngine/Utils/File.cpp
++++ b/src/engine/SurrealEngine/Utils/File.cpp
+@@ -146,6 +146,7 @@ void File::rename(const std::string& sourceName, const std::string& destinationN
+ #ifdef __vita__ // vita-fileread
+ #include "NerfCacheBudget.h"
+ #include "NerfAssetPrefetch.h"
++#include "NerfHudWarm.h"
+ // vita-fileread3 (the first version was vita-fileread, the second vita-fileread2): reading a package is thousands of reads at scattered
+ // places. A read-only file reads straight from the card with read() (no stdio in between), keeps a block in memory and seeking only
+ // changes a number. A scattered read costs a block of 8 KB (the card's time is mostly the wait for each read); a read that continues
+@@ -404,7 +405,15 @@ private:
+ 		wholeTried = true;
+ 		const int64_t length = size();
+ 		if (length <= 0 || length > SlurpMaxFile)
+-			return false;
++            return false;
++        // A small HUD export can be the 24th scattered read. Keep reading
++        // the requested blocks instead of pulling megabytes into this frame.
++        // wholeTried is reset at the next level boundary.
++        static const bool bounded = VitaConfigInt("hud_block_reads",1) != 0;
++        if (bounded && NerfHudWarm::active && length > 128 * 1024) {
++            ++NerfFrameMetrics::hudWholeSkipped;
++            return false;
++        }
+ 		struct mallinfo info = mallinfo();
+ 		const int64_t free = (int64_t)_newlib_heap_size_user - (int64_t)info.uordblks;
+ 		if (slurpedNow + (size_t)length > NerfCacheBudget::PackageLimit() || free < length + (int64_t)NerfCacheBudget::Reserve())
 diff --git a/vita/NerfFrameMetrics.h b/vita/NerfFrameMetrics.h
-index 274d513..acc50b1 100644
+index 274d513..8db099b 100644
 --- a/vita/NerfFrameMetrics.h
 +++ b/vita/NerfFrameMetrics.h
 @@ -7,6 +7,22 @@ namespace NerfFrameMetrics {
@@ -527,19 +675,19 @@ index 274d513..acc50b1 100644
  inline unsigned navDepth=0;
 +// Engine thread only, accumulated over the same 120 frames as FRAME_BUDGET.
 +inline uint64_t bsp=0, visibility=0, lightJoin=0, opaque=0, actors=0, translucent=0, portals=0, hud=0;
-+inline unsigned reusedLists=0, atlasSaved=0, streamTris=0, workLate=0;
++inline unsigned reusedLists=0, atlasSaved=0, streamTris=0, workLate=0, hudWholeSkipped=0;
 +inline void ReportRender() {
 +    char line[512];
 +    using U = unsigned long long;
 +    std::snprintf(line, sizeof(line),
 +        "frame=%llu n=120 bsp_us=%llu visibility_us=%llu light_join_us=%llu opaque_us=%llu "
 +        "actors_us=%llu translucent_us=%llu portals_us=%llu hud_us=%llu reused_lists=%u "
-+        "atlas_saved=%u stream_tris=%u work_over_16667=%u",
++        "atlas_saved=%u stream_tris=%u work_over_16667=%u hud_whole_skipped=%u",
 +        U(frame), U(bsp), U(visibility), U(lightJoin), U(opaque), U(actors), U(translucent),
-+        U(portals), U(hud), reusedLists, atlasSaved, streamTris, workLate);
++        U(portals), U(hud), reusedLists, atlasSaved, streamTris, workLate, hudWholeSkipped);
 +    NerfSessionLog::Write("RENDER_COST",line);
 +    bsp=visibility=lightJoin=opaque=actors=translucent=portals=hud=0;
-+    reusedLists=atlasSaved=streamTris=workLate=0;
++    reusedLists=atlasSaved=streamTris=workLate=hudWholeSkipped=0;
 +}
  inline uint64_t Now(){return sceKernelGetSystemTimeWide();}
  struct Scope {

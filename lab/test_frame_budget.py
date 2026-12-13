@@ -31,6 +31,25 @@ def budget_blocks(count, first=120, duration=16667, worst=None):
 
 
 class FrameBudget60Test(unittest.TestCase):
+    def test_render_cost_pairing(self):
+        detail = ("[RENDER_COST] frame=360 n=120 bsp_us=120000 visibility_us=240000 "
+                  "light_join_us=12000 opaque_us=360000 actors_us=180000 translucent_us=90000 "
+                  "portals_us=8400 hud_us=60000 reused_lists=35 atlas_saved=8 stream_tris=31 "
+                  "work_over_16667=30 hud_whole_skipped=1\n")
+        log = start() + budget_blocks(3, duration=20000)
+        result = analyze(log + detail + detail, fps=60)
+        cost = result["render_cost"]
+        self.assertEqual(cost["frames"], 120)
+        self.assertTrue(cost["complete"])
+        self.assertEqual(cost["mean_ms_per_frame"]["actors"], 1.5)
+        self.assertEqual(cost["totals"]["work_over_16667"], 30)
+        self.assertEqual(result["over_16_667ms"], 120)
+        self.assertFalse(result["passes_frame_budget"])
+        self.assertFalse(analyze(log + detail + budget_blocks(1,480), fps=60)["render_cost"]["complete"])
+        for bad in (detail.replace("frame=360", "frame=240"), detail.replace("=30 ", "=121 "),
+                    detail[:-40], "entering UWindow state\n" + detail):
+            self.assertIsNone(analyze(log + bad, fps=60)["render_cost"])
+
     def test_boundary_and_warmup(self):
         log = start() + budget_blocks(2, duration=50000) + blocks(18, 100, 20) + budget_blocks(15, 360)
         result = analyze(log, fps=60)

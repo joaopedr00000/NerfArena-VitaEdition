@@ -17,6 +17,28 @@ BUDGET = re.compile(r"\[FRAME_BUDGET\]" + "".join(
     rf"\s+{field}=(?P<{field}>[0-9]{{1,20}})" for field in FIELDS) + r"(?=\s|$)")
 
 
+RENDER_STAGES = ("bsp", "visibility", "light_join", "opaque", "actors", "translucent", "portals", "hud")
+RENDER_COUNTS = ("reused_lists", "atlas_saved", "stream_tris", "work_over_16667", "hud_whole_skipped")
+RENDER_FIELDS = ("frame", "n", *(s + "_us" for s in RENDER_STAGES), *RENDER_COUNTS)
+RENDER = re.compile(r"\[RENDER_COST\]" + "".join(
+    rf"\s+{field}=(?P<{field}>[0-9]{{1,20}})" for field in RENDER_FIELDS) + r"(?=\s|$)")
+
+
+def summarize_render(rows, expected):
+    if not rows:
+        return None
+    n = 120 * len(rows)
+    return {
+        "frames": n,
+        "complete": len(rows) == expected,
+        "mean_ms_per_frame": {
+            s: sum(row[s + "_us"] for row in rows) / (1000 * n)
+            for s in RENDER_STAGES
+        },
+        "totals": {key: sum(row[key] for row in rows) for key in RENDER_COUNTS},
+    }
+
+
 def read_budget(line):
     match = BUDGET.search(line)
     if not match:
@@ -50,6 +72,7 @@ def analyze(text, level="PM-Amateur", fps=30):
         raise ValueError("fps must be 30 or 60")
     active = menu = False
     bots = set()
+    render, pending = [], None
     peak_bots = gaps = consecutive = longest = 0
     averages, exact, budgets = [], [], []
     avg_warmup = exact_warmup = 2
@@ -58,13 +81,14 @@ def analyze(text, level="PM-Amateur", fps=30):
         if "[SESSION] BEGIN " in line:
             active = menu = False
             bots.clear()
+            pending = None
         match = MAP_START.search(line)
         if match:
             active = match[1].casefold().removesuffix(".nrf") == level.casefold().removesuffix(".nrf")
             bots.clear()
             avg_warmup = exact_warmup = 2
             consecutive = 0
-            prev = None
+            prev = pending = None
         match = BOT.search(line)
         if active and match and (fps == 30 or "warbots." in line.casefold()):
             bots.add(match[1])
@@ -72,16 +96,27 @@ def analyze(text, level="PM-Amateur", fps=30):
         if "entering UWindow state" in line:
             menu = True
             consecutive = 0
-            prev = None
+            prev = pending = None
         if "leaving UWindow state" in line:
             menu = False
             avg_warmup = exact_warmup = 2
             consecutive = 0
-            prev = None
+            prev = pending = None
         if not (active and len(bots) >= 4 and not menu):
             continue
 
         if fps == 60:
+            # Only pair engine-stage counters with a valid, selected block
+            # in this same session. Missing detail cannot change FPS results.
+            if "[RENDER_COST]" in line and pending is not None:
+                match = RENDER.search(line)
+                if match:
+                    row = {k: int(v) for k, v in match.groupdict().items()}
+                    if (row["frame"] == pending["frame"] and row["n"] == 120 and
+                            row["work_over_16667"] <= pending["over_16667"]):
+                        render.append(row)
+                pending = None
+                continue
             # The legacy unlock-to-unlock summaries also appear in B39 logs.
             # Only the start-to-start stream counts 16,667 us deadline misses.
             if "[FRAME_BUDGET]" not in line:
@@ -90,7 +125,7 @@ def analyze(text, level="PM-Amateur", fps=30):
             if block is None:
                 gaps += 1
                 consecutive = 0
-                prev = None
+                prev = pending = None
                 continue
             frame, n = block["frame"], block["n"]
         else:
@@ -116,6 +151,7 @@ def analyze(text, level="PM-Amateur", fps=30):
             consecutive = 0
         prev = frame
         if fps == 60:
+            pending = block
             budgets.append(block)
             averages.append(n * 1_000_000 / block["total_us"])
         else:
@@ -144,6 +180,7 @@ def analyze(text, level="PM-Amateur", fps=30):
         return {
             **result,
             "budget_us": 16667,
+            "render_cost": summarize_render(render, len(budgets)),
             "measured_fps": n * 1_000_000 / elapsed if elapsed else None,
             "over_16_667ms": late if n else None,
             "over_33_333ms": sum(b["over_33333"] for b in budgets) if n else None,
@@ -174,7 +211,7 @@ if __name__ == "__main__":
     p.add_argument("log", type=Path)
     p.add_argument("--level", default="PM-Amateur")
     p.add_argument("--fps", type=int, choices=(30, 60), default=30,
-                   help="30 uses legacy unlock summaries. 60 requires B39 FRAME_BUDGET samples.")
+                   help="30 uses legacy unlock summaries. 60 requires B39 or newer FRAME_BUDGET samples.")
     a = p.parse_args()
     result = analyze(a.log.read_text(errors="replace"), a.level, a.fps)
     print(json.dumps(result, indent=2))

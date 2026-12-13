@@ -30,7 +30,7 @@ jobs:
           set -o pipefail
           bash tools/test_host.sh 2>&1 | tee work/host-tests.log
           vita=work/flipendo/vita
-          for setting in mesh_stream=1 light_reuse=1 light_overlap=1 atlas_compare=1 light_fixed_cache=1 job_coalesce=1 job_sleep=1 job_timing=0 actor_compact=1 vm_dispatch_cache=1 collision_compact=1 nav_incoming_hash=1 render_fast=1 render_scale=100 lab_metrics=1; do
+          for setting in inventory_worker_min_edges=768 hud_block_reads=1 mesh_stream=1 light_reuse=1 light_overlap=1 atlas_compare=1 light_fixed_cache=1 job_coalesce=1 job_sleep=1 job_timing=0 actor_compact=1 vm_dispatch_cache=1 collision_compact=1 nav_incoming_hash=1 render_fast=1 render_scale=100 lab_metrics=1; do
             grep -Fx "$setting" "$vita/render.cfg"
           done
           grep -F 'render-B40.cfg' "$vita/VitaConfig.h"
