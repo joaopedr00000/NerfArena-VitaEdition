@@ -65,6 +65,13 @@ def main():
     subprocess.run([compile_test("clip")], cwd=out, check=True, timeout=60)
     subprocess.run([compile_test("../../tools/test_scene")], cwd=out, check=True, timeout=60)
 
+    shadow = (engine / "Light/Shadowmap.cpp").read_text()
+    (out / "HostShadow.h").write_text(shadow[shadow.index("Shadowmap::Shadowmap()"):])
+    extract(engine / "Native/NObject.cpp", "HostHUD.h", "static bool NerfHudName(",
+            "void NObject::Enable(")
+    for case in ("shadow", "hud"):
+        subprocess.run([compile_test(case, "-I", engine)], cwd=out, check=True, timeout=60)
+
     metrics = (vita / "NerfFrameMetrics.h").read_text()
     for header in ("VitaConfig.h", "NerfSessionLog.h"):
         metrics = metrics.replace(f'#include "{header}"', "")

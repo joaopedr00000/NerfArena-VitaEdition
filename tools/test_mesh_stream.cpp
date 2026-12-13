@@ -40,7 +40,7 @@ int main(){
     unsigned reads=0;
     auto emit=[&](std::size_t first) {
         return NerfStream::Emit(f,first,[](const Face& x){return x.material==7;},
-            [&](const Face& x,int k,float& u,float& v){++reads;return NerfStream::LodIndex(m,0,x,k,u,v);},
+            [&](const Face& x,int k,uint8_t& u,uint8_t& v){++reads;return NerfStream::LodIndex(m,0,x,k,u,v);},
             &d,&info,info,77,m,offsets,.534f,1.012f,available);
     };
     assert(emit(0)==2000 && d.out.size()==6000);
@@ -70,10 +70,21 @@ int main(){
     assert(emit(0)==0);
     m.ReMapAnimVerts.clear();
     assert(emit(0)==8 && d.draws==5);
+    // Preserve remap precision on the direct path and reject wide indices
+    // from the packed stream before acquiring a writable queue range.
+    m.ReMapAnimVerts={0,1,65536};
+    m.Verts.resize(65540);
+    m.Normals.resize(65540);
+    assert(emit(0)==0 && d.draws==5);
+    uint8_t u=0,v=0;
+    assert(NerfStream::LodIndex(m,0,f[0],0,u,v)==65536);
+    m.ReMapAnimVerts[2]=65535;
+    m.Wedges[2].U=255;
+    assert(emit(0)==8 && d.out.front().uv[0]==(255.f*.534f)*.003f);
     // Three independent partitions reproduce serial payload exactly.
-    for(std::size_t count: {1u,2u,3u,127u,384u,2000u}) {
+    for(std::size_t count: {1u,2u,3u,127u,384u,767u,768u,769u,2000u}) {
         std::vector<NerfStream::PreparedVertex> input(count*3);
-        for(std::size_t i=0;i<input.size();++i) input[i]={i%3,float(i%257),float(i%113)};
+        for(std::size_t i=0;i<input.size();++i) input[i]={uint16_t(i%3),uint8_t(i%256),uint8_t(i%113)};
         std::vector<Vertex> serial(input.size()), split(input.size());
         NerfStream::Fill(serial.data(),input.data(),m,0,input.size(),0,3,.534f,1.012f,.003f,.034f);
         auto work=[&](unsigned part) {

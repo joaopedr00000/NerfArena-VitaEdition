@@ -43,7 +43,10 @@ struct BspClipper {
     bool IsVisible(int y,int l,int r){return VitaBits.IsVisible(y,l,r);}
     bool DrawSpan(int y,int l,int r,bool solid){
         if(!solid)return IsVisible(y,l,r);
-        fills.push_back((y<<16)+(l<<8)+r);
+        // B43 skips wholly covered rows. Compare the exact submission
+        // sequence for every other row, plus the complete coverage bitmap.
+        if (!VitaUseBits || IsVisible(y,0,ViewportWidth))
+            fills.push_back((y<<16)+(l<<8)+r);
         return VitaBits.Fill(y,l,r);
     }
     bool VitaCheckPolygon(const vec3*,uint32_t,bool);

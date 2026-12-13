@@ -10,7 +10,8 @@
 #endif
 
 namespace NerfStream {
-struct PreparedVertex { std::size_t index; float u, v; };
+struct PreparedVertex { std::uint16_t index; std::uint8_t u, v; };
+static_assert(sizeof(PreparedVertex)==4);
 // Each partition owns distinct output vertices. No engine callbacks, texture
 // lookups, GL operations, allocation, or mutable UObject reads on workers.
 template<class Vertex,class Mesh>
@@ -43,7 +44,7 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
     const std::size_t limit = std::min(mesh.Verts.size(), mesh.Normals.size());
     if (last >= limit) return 0;
     const std::size_t maxCount = std::min<std::size_t>(faces.size() - first, 2000);
-    // Fixed upper bound: 6000 vertices, 72 KiB on ARM, engine stack only.
+    // Fixed upper bound: 6000 vertices, less than 24 KiB on ARM, engine stack only.
     PreparedVertex prepared[6000];
     std::size_t count = 0;
     for (; count < maxCount; ++count) {
@@ -51,10 +52,11 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
         if (!matches(face)) break;
         int k = 0;
         for (; k < 3; ++k) {
-            float u=0, v=0;
+            std::uint8_t u=0, v=0;
             const std::size_t index=read(face,k,u,v);
-            if(index>=limit-last) break;
-            prepared[count*3+k]={index,u,v};
+            // Wider remaps stay on the validated single-face path.
+            if(index>=limit-last || index>UINT16_MAX) break;
+            prepared[count*3+k]={std::uint16_t(index),u,v};
         }
         if (k != 3) break;
     }
@@ -72,13 +74,13 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
     static_assert(sizeof(Vertex) == 14 * sizeof(float));
     const std::size_t total=count*3;
     const std::size_t off0=offsets[0],off1=offsets[1];
+#ifdef __vita__
     auto fill=[&](int part) {
         const auto range=Partition(total,unsigned(part));
         Fill(out,prepared,mesh,range.first,range.end,off0,off1,us,vs,um,vm);
     };
-#ifdef __vita__
     static const bool parallel=VitaConfigInt("mesh_stream_workers",1)!=0;
-    static const unsigned threshold=unsigned(std::clamp(VitaConfigInt("mesh_stream_worker_min",384),128,2000));
+    static const unsigned threshold=unsigned(std::clamp(VitaConfigInt("mesh_stream_worker_min",768),128,2000));
     // Alloc reserves ordinary malloc-backed recording-arena memory. Submit
     // happens later on the engine thread. Join is mandatory before End.
     const bool large=count>=threshold;
@@ -95,7 +97,7 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
     } else
 #endif
     {
-        fill(0);fill(1);fill(2);
+        Fill(out,prepared,mesh,0,total,off0,off1,us,vs,um,vm);
 #ifdef __vita__
         if(large) {
             ++NerfMeshWork::stats.serialBatches;
@@ -109,7 +111,7 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
 }
 
 template<class Mesh, class Face>
-inline std::size_t LodIndex(const Mesh& mesh, int base, const Face& face, int k, float& u, float& v) {
+inline std::size_t LodIndex(const Mesh& mesh, int base, const Face& face, int k, std::uint8_t& u, std::uint8_t& v) {
     const std::size_t wi = face.Indices[k];
     if (wi >= mesh.Wedges.size() || base < 0) return std::size_t(-1);
     const auto& wedge = mesh.Wedges[wi];
