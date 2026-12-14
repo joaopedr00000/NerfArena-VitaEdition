@@ -1,7 +1,7 @@
-name: B57 - native Vita experimental build
+name: B58 - native Vita experimental build
 on:
   push:
-    branches: [experimental/b57-hud-pacing]
+    branches: [experimental/b58-combat]
     paths: ['tools/**', 'lab/frame_budget.py', 'lab/test_frame_budget.py', 'assets/livearea/**', '.github/workflows/vita.yml']
   workflow_dispatch:
 permissions:
@@ -30,10 +30,10 @@ jobs:
           set -o pipefail
           bash tools/test_host.sh 2>&1 | tee work/host-tests.log
           vita=work/flipendo/vita
-          for setting in hud_geometry_cache=1 hud_offscreen_tiles=1 hud_opaque_duplicates=1 hud_loaded_exports=1 pace_guard_us=200 map_prefetch_mb=12 bot_coarse_walk=1 bot_walk_iterations=3 collision_job_min_us=65 mesh_pose_cache=1 gpu_indexed=1 walk_retry_guard=1 world_sweep_reuse=1 sweep_actor_bounds=1 region_reuse=1 clip_pairs=1 light_warm_ms=1200 mesh_topology=1 bsp_indexed=1 light_pack_neon=1 ground_single_trace=1 cleanup_old_versions=0 projection_cache=1 mesh_rotation_reuse=1 tick_breakdown=1 tick_sample_every=120 cpu_face_limit=32 gameplay_block_reads=1 clip_fast_inside=1 light_predict=1 light_bounds_cache=1 light_refresh_us=3500 graphics_recovery_map=1 mesh_stream_workers=1 mesh_stream_worker_min=768 clip_row_summary=1 nav_world_cache_slots=4096 light_job_min_texels=768 light_accumulate_min_texels=4096 light_revisit=1 cpu_face_batch=1 light_span=1 view_record_stable=1 hud_names=1 inventory_worker_min_edges=512 hud_block_reads=1 mesh_stream=1 light_reuse=1 light_overlap=1 atlas_compare=1 light_fixed_cache=1 job_coalesce=1 job_sleep=1 job_timing=0 actor_compact=1 vm_dispatch_cache=1 collision_compact=1 nav_incoming_hash=1 render_fast=1 render_scale=100 lab_metrics=1; do
+          for setting in endpoint_attempt_limit=16 endpoint_budget_us=3500 reach_async=1 hud_geometry_cache=1 hud_offscreen_tiles=0 hud_opaque_duplicates=0 hud_loaded_exports=1 pace_guard_us=200 map_prefetch_mb=12 bot_coarse_walk=1 bot_walk_iterations=3 collision_job_min_us=65 mesh_pose_cache=1 gpu_indexed=1 walk_retry_guard=1 world_sweep_reuse=1 sweep_actor_bounds=1 region_reuse=1 clip_pairs=1 light_warm_ms=1200 mesh_topology=1 bsp_indexed=1 light_pack_neon=1 ground_single_trace=1 cleanup_old_versions=0 projection_cache=1 mesh_rotation_reuse=1 tick_breakdown=1 tick_sample_every=120 cpu_face_limit=32 gameplay_block_reads=1 clip_fast_inside=1 light_predict=1 light_bounds_cache=1 light_refresh_us=3500 graphics_recovery_map=1 mesh_stream_workers=1 mesh_stream_worker_min=384 clip_row_summary=1 nav_world_cache_slots=4096 light_job_min_texels=768 light_accumulate_min_texels=4096 light_revisit=1 cpu_face_batch=1 light_span=1 view_record_stable=1 hud_names=1 inventory_worker_min_edges=512 hud_block_reads=1 mesh_stream=1 light_reuse=1 light_overlap=1 atlas_compare=1 light_fixed_cache=1 job_coalesce=1 job_sleep=1 job_timing=0 actor_compact=1 vm_dispatch_cache=1 collision_compact=1 nav_incoming_hash=1 render_fast=1 render_scale=100 lab_metrics=1; do
             grep -Fx "$setting" "$vita/render.cfg"
           done
-          grep -F 'render-B57.cfg' "$vita/VitaConfig.h"
+          grep -F 'render-B58.cfg' "$vita/VitaConfig.h"
           grep -F 'RENDER_COST' "$vita/NerfFrameMetrics.h"
           grep -F 'FRAME_BUDGET' "$vita/NerfFrameMetrics.h"
           grep -F "commit=$GITHUB_SHA" "$vita/NerfSessionLog.h"
@@ -99,21 +99,21 @@ jobs:
               echo "Vita ELF segment overlap with padding $pad; trying another alignment"
             done
             test "$built" = 1
-            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B57.elf \;
+            find build -type f \( -name nerfvita -o -name nerfvita.elf -o -name flipendo.elf -o -name flipendo \) -print -exec cp {} /workspace/work/nerfvita-B58.elf \;
             test -s build/nerfvita.vpk
             cd build
             mv nerfvita.vpk NerfArena-Vita.vpk
             sha256sum NerfArena-Vita.vpk > NerfArena-Vita.vpk.sha256
-            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.57\" in z.read(\"sce_sys/param.sfo\"); import struct; s=z.read(\"sce_sys/param.sfo\"); k,d,n=struct.unpack_from(\"<III\",s,8); entries=[struct.unpack_from(\"<HHIII\",s,20+i*16) for i in range(n)]; a=[struct.unpack_from(\"<I\",s,d+e[4])[0] for e in entries if s[k+e[0]:].split(bytes([0]),1)[0]==b\"ATTRIBUTE2\"]; assert a==[12],a; assert b\"NERF00001\" in s; assert all(s[d+e[4]:d+e[4]+e[2]].rstrip(bytes([0]))==b\"Nerf Arena Blast\" for e in entries if s[k+e[0]:].split(bytes([0]),1)[0] in (b\"TITLE\",b\"STITLE\")); assert b\"Nerf Arena Blast B57\" not in s"
+            python3 -c "import zipfile; z=zipfile.ZipFile(\"NerfArena-Vita.vpk\"); assert \"eboot.bin\" in z.namelist(); assert \"sce_sys/param.sfo\" in z.namelist(); assert z.testzip() is None; assert all(z.read(p) == open(\"../\"+p,\"rb\").read() for p in (\"sce_sys/icon0.png\",\"sce_sys/livearea/contents/bg.png\",\"sce_sys/livearea/contents/startup.png\",\"sce_sys/livearea/contents/template.xml\")); assert z.read(\"data/render.cfg\") == open(\"../render.cfg\",\"rb\").read(); assert b\"00.58\" in z.read(\"sce_sys/param.sfo\"); import struct; s=z.read(\"sce_sys/param.sfo\"); k,d,n=struct.unpack_from(\"<III\",s,8); entries=[struct.unpack_from(\"<HHIII\",s,20+i*16) for i in range(n)]; a=[struct.unpack_from(\"<I\",s,d+e[4])[0] for e in entries if s[k+e[0]:].split(bytes([0]),1)[0]==b\"ATTRIBUTE2\"]; assert a==[12],a; assert b\"NERF00001\" in s; assert all(s[d+e[4]:d+e[4]+e[2]].rstrip(bytes([0]))==b\"Nerf Arena Blast\" for e in entries if s[k+e[0]:].split(bytes([0]),1)[0] in (b\"TITLE\",b\"STITLE\")); assert b\"Nerf Arena Blast B58\" not in s"
           ' 2>&1 | tee work/build.log
       - name: Diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: B57-diagnostics
+          name: B58-diagnostics
           path: |
             work/*.log
-            work/nerfvita-B57.elf
+            work/nerfvita-B58.elf
             work/flipendo/vita/build/CMakeCache.txt
             work/flipendo/vita/build/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
@@ -121,7 +121,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: NerfArena-Vita-B57-test
+          name: NerfArena-Vita-B58-test
           path: |
             work/flipendo/vita/build/NerfArena-Vita.vpk
             work/flipendo/vita/build/NerfArena-Vita.vpk.sha256

@@ -249,10 +249,11 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
         Fill(out,prepared,mesh,range.first,range.end,off0,off1,us,vs,um,vm);
     };
     static const bool parallel=VitaConfigInt("mesh_stream_workers",1)!=0;
-    static const unsigned threshold=unsigned(std::clamp(VitaConfigInt("mesh_stream_worker_min",768),128,2000));
+    static const unsigned threshold=unsigned(std::clamp(VitaConfigInt("mesh_stream_worker_min",384),128,6000));
     // Alloc reserves ordinary malloc-backed recording-arena memory. Submit
     // happens later on the engine thread. Join is mandatory before End.
-    const bool large=total>=threshold*3;
+    // Threshold is output vertices, not expanded triangle count.
+    const bool large=total>=threshold;
     const auto began=large?sceKernelGetProcessTimeWide():0;
     if(parallel && large && VitaJobs::Mode()>=2 &&
        !VitaJobs::asyncActive && !VitaJobs::AnyLane()) {
