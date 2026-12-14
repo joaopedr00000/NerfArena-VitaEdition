@@ -14,12 +14,12 @@ namespace NerfStream {
 struct PreparedVertex { std::uint16_t index; std::uint8_t u, v; };
 static_assert(sizeof(PreparedVertex)==4);
 // The engine thread owns the pool. Worker reads finish before Emit returns.
-// Only UV bytes and indices of immutable loaded geometry survive a frame.
-// Never retain model pointers, animation offsets, transforms or GPU buffers.
+// Never retain model pointers, transforms or GPU buffers.
 struct Topology {
     struct Entry {
         std::uint32_t id;
         std::size_t first, faces, offset, count, highest, unique;
+        std::uint64_t generation;
     };
     static constexpr std::size_t capacity=24576;
     PreparedVertex data[capacity*3];
@@ -29,6 +29,7 @@ struct Topology {
     std::uint16_t table[4096];
     Entry slots[256]{};
     std::size_t used=0;
+    std::uint64_t serial=0;
 
     Entry& slot(std::uint32_t id,std::size_t first) {
         return slots[((id*2654435761u)^(std::uint32_t(first)*2246822519u))>>24];
@@ -67,11 +68,37 @@ struct Topology {
             if(unique*4>count*9)unique=0; // require at least 25% fewer vertices
         }
         if(!unique)std::memcpy(dst,src,count*3*sizeof(*src));
-        slot(id,first)={id,first,faces,used,count,highest,unique};
+        slot(id,first)={id,first,faces,used,count,highest,unique,++serial};
         used+=count;
     }
 };
 inline Topology topology{};
+
+// One candidate per hash slot. Admit only on the second consecutive
+// observation, avoiding extra payload writes for one-off frame pairs.
+// The insertion serial covers the model, UV seams and material run, even
+// if the topology pool wraps. Shader interpolation stays per draw.
+struct PoseSlot {
+    static constexpr std::size_t limit=384;
+    std::uint64_t generation=0;
+    std::size_t a=0,b=0;
+    float scale[4]{};
+    bool ready=false;
+    alignas(16) unsigned char bytes[limit*14*sizeof(float)];
+    enum State { Cold, Build, Hit };
+    State lookup(std::uint64_t key,std::size_t x,std::size_t y,const float (&uv)[4]) {
+        if(generation==key && a==x && b==y && !std::memcmp(scale,uv,sizeof(scale)))
+            return ready ? Hit : Build;
+        generation=key;
+        a=x;
+        b=y;
+        std::memcpy(scale,uv,sizeof(scale));
+        ready=false;
+        return Cold;
+    }
+};
+inline PoseSlot poses[32]{};
+static_assert(sizeof(poses)<680*1024);
 
 // Each partition owns distinct output vertices. No engine callbacks, texture
 // lookups, GL operations, allocation, or mutable UObject reads on workers.
@@ -161,6 +188,11 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
         NerfMeshWork::stats.topologyTris+=count;
     }
 #endif
+#ifdef __vita__
+    static const bool usePoses=VitaConfigInt("mesh_pose_cache",1)!=0;
+#else
+    constexpr bool usePoses=true;
+#endif
     float um = 0, vm = 0;
     auto* out = device->NerfGpuReserve(frame, info, flags, unsigned(count), um, vm, elements, unsigned(unique));
     if (!out) {
@@ -175,6 +207,33 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
     const std::size_t total=unique ? unique : count*3;
     const std::size_t off0=offsets[0],off1=offsets[1];
 #ifdef __vita__
+    if(unique) {
+        ++NerfMeshWork::stats.indexedDraws;
+        NerfMeshWork::stats.verticesSaved+=count*3-unique;
+    }
+#endif
+    static_assert(std::is_trivially_copyable_v<Vertex>);
+    PoseSlot* build=nullptr;
+    if(usePoses && unique && unique<=PoseSlot::limit) {
+        const auto key=topology.slot(id,first).generation;
+        auto& slot=poses[key%32];
+        const float uv[]={us,vs,um,vm};
+        const auto state=slot.lookup(key,off0,off1,uv);
+        if(state==PoseSlot::Hit) {
+            std::memcpy(out,slot.bytes,total*sizeof(Vertex));
+#ifdef __vita__
+            ++NerfMeshWork::stats.poseHits;
+            NerfMeshWork::stats.poseVertices+=total;
+#endif
+            device->NerfGpuEnd();
+            return count;
+        }
+#ifdef __vita__
+        ++NerfMeshWork::stats.poseMisses;
+#endif
+        if(state==PoseSlot::Build)build=&slot;
+    }
+#ifdef __vita__
     auto fill=[&](int part) {
         const auto range=Partition(total,unsigned(part));
         Fill(out,prepared,mesh,range.first,range.end,off0,off1,us,vs,um,vm);
@@ -183,10 +242,6 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
     static const unsigned threshold=unsigned(std::clamp(VitaConfigInt("mesh_stream_worker_min",768),128,2000));
     // Alloc reserves ordinary malloc-backed recording-arena memory. Submit
     // happens later on the engine thread. Join is mandatory before End.
-    if(unique) {
-        ++NerfMeshWork::stats.indexedDraws;
-        NerfMeshWork::stats.verticesSaved+=count*3-unique;
-    }
     const bool large=total>=threshold*3;
     const auto began=large?sceKernelGetProcessTimeWide():0;
     if(parallel && large && VitaJobs::Mode()>=2 &&
@@ -209,6 +264,10 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
             NerfMeshWork::stats.serialUs+=sceKernelGetProcessTimeWide()-began;
         }
 #endif
+    }
+    if(build) {
+        std::memcpy(build->bytes,out,total*sizeof(Vertex));
+        build->ready=true;
     }
     device->NerfGpuEnd();
     return count;

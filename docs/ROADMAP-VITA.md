@@ -1,4 +1,16 @@
-# Desempenho no PS Vita · B53
+# Desempenho no PS Vita · B54
+
+## Da primeira partida à B54
+
+- **B004** (4f6a794) — primeira jogável, com cursor nativo no console UWindow. Sem log comparável para calcular o ganho percentual desde essa versão.
+- **B005–B012** — tarefas em paralelo, iluminação em lotes, PDA adaptado ao Vita, perfis por versão, testes de resolução e medição por quadro.
+- **B013–B021** — caches de texto e scripts, distribuição de trabalho entre núcleos, testes de shaders, recuperação de falhas e telemetria de atores.
+- **B022–B028** — envio de malhas à GPU, heap de 256 MiB, leitura antecipada, rotas compartilhadas dos bots e cache de iluminação.
+- **B029–B038** — experimentos de desempenho, visibilidade em lotes para navegação, otimizações do interpretador e LTO para Cortex-A9.
+- **B039–B043** — orçamento de 16,67 ms, envio direto à fila GL, preparação paralela de malhas e redução de leituras do HUD.
+- **B044–B049** — recuperação gráfica, ajustes de iluminação e visibilidade, controle de picos e otimizações de navegação.
+- **B050–B053** — reaproveitamento de projeções, topologia e consultas de física, telemetria da simulação e índices de 16 bits para malhas opacas.
+- **B054** — cache experimental de pares de quadros de animação. Aguarda medição no console.
 
 ## Referência medida
 
@@ -6,6 +18,8 @@ PM-Amateur, quatro WarBots, após aquecimento. As janelas têm 120 quadros. A m�
 
 | Versão | Quadros | FPS médio | Acima de 33,33 ms | Acima de 100 ms | Pior quadro |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| B39 594fb4c | 11.280 | 39,25 | 1.759 (15,59%) | — | 288,32 ms |
+| B40 a72af3a | 1.560 | 37,96 | 269 (17,24%) | — | 134,89 ms |
 | B44 ef536e7 | 12.000 | 35,79 | 2.693 (22,44%) | 3 | 182,97 ms |
 | B45 122e95f | 8.520 | 45,72 | 367 (4,31%) | 0 | 84,87 ms |
 | B46 9828b40 | 2.160 | 36,02 | 450 (20,83%) | 2 | 280,50 ms |
@@ -13,6 +27,10 @@ PM-Amateur, quatro WarBots, após aquecimento. As janelas têm 120 quadros. A m�
 | B48 1bbd0fa | 21.360 | 38,69 | 3.668 (17,17%) | 1 | 184,46 ms |
 | B49 11a3f94 | 4.080 | 42,04 | 399 (9,78%) | 0 | 76,46 ms |
 | B51 ef86807 | 2.760 | 31,17 | 1.053 (38,15%) | 3 | 180,59 ms |
+| B52 e2db4e7 | 23.040 | 41,39 | 1.969 (8,55%) | 1 | 200,73 ms |
+| B53 0024443 | 22.080 | 41,05 | 1.549 (7,02%) | 2 | 212,57 ms |
+
+O traço indica contador indisponível. A B50 não forneceu combate suficiente após o aquecimento. Da B39 à B53, a média subiu 4,6% e a proporção de quadros acima de 33,33 ms caiu 55,0%. Da B44 à B53, os valores foram +14,7% e −68,7%. São sessões diferentes, com rotas, durações e perfis variáveis. A B45 ainda registra a melhor média da tabela.
 
 A B44 ativou a recuperação e ficou sem o shader de malhas e a thread GL. A B45 usou ambos, com CPU a 500 MHz e GPU a 222 MHz. A diferença inclui essa mudança de perfil. A pior janela da B45 ficou em 29,37 FPS. Houve 25 quadros acima de 50 ms e três picos de pelo menos 100 ms fora da partida.
 
@@ -140,9 +158,19 @@ A guarda de caminhada da B52 registrou zero iterações poupadas. A B53 a deslig
 
 Em 14/12/2026 a [lista pública da 333networks](https://master.333networks.com/json/nerfarena?r=100) retornou zero servidores de Nerf. Servidores privados ou não anunciados podem existir. A consulta manual no computador usa `python3 tools/multiplayer_discovery.py`, com intervalo de oito minutos. O VPK continua offline. A engine força NM_StandAlone e as classes UNetDriver e UNetConnection estão vazias. Para jogar em servidores existentes, implementar o protocolo UE1 da versão do jogo, negociação de pacotes, canais confiáveis, replicação e correção de movimento. Validar em rede local com servidor de PC antes do teste comunitário.
 
+## B53 no Vita e experimento B54
+
+Nas 184 janelas da B53, a média caiu 0,8% frente à B52, mas a pior janela de 120 quadros subiu de 25,14 para 29,22 FPS. A taxa acima de 33,33 ms caiu 17,9% em termos relativos. Acima de 50 ms, passou de 88/23.040 para 47/22.080 (−44,3%). Ainda houve 19.828 quadros com trabalho acima de 16,67 ms.
+
+O desenho levou 15,72 ms em média, incluindo 7,03 ms de HUD e 4,59 ms de visibilidade. A atualização do jogo levou 6,63 ms. A espera GL de 0,012 ms não mede a ocupação da GPU. Entre os 1.549 quadros lentos, 1.116 tiveram visibilidade de pelo menos 5 ms, 1.030 tiveram atualização de pelo menos 8 ms e 992 tiveram PostRender de pelo menos 4 ms. Há sobreposição. No quadro 24026, dos 212,57 ms, a atualização consumiu 158,86 ms e o desenho 51,91 ms. Foram lidos 188.550 bytes em 26,71 ms, tempo que pode estar incluído nas etapas anteriores. Investigar carregamentos e classes de atores nesse ponto.
+
+Na sessão completa, MESH_WORK registrou 148.836 desenhos indexados e 70.337.121 vértices cuja expansão foi evitada. São 3,94 GB de escritas brutas acumuladas antes do custo dos índices. Nenhum lote alcançou o limiar do trabalho paralelo de malhas.
+
+A B54 reserva menos de 680 KiB para 32 entradas de até 384 vértices únicos. Na segunda ocorrência grava o resultado e a partir da terceira pode copiá-lo para a fila do quadro. A chave verifica a geração da topologia, ambos os deslocamentos e os quatro fatores de textura. A GPU continua interpolando a animação a cada desenho. A IA e a resolução permanecem iguais.
+
 ## Próximas etapas
 
-1. **Comparar B52 e B53.** Gravar pelo menos dois minutos de combate após o aquecimento em PM-Amateur com quatro WarBots, mesmos clocks, rota e perfil. Usar `python3 lab/frame_budget.py nerf-B53.log --fps 60` e repetir com a B52. Incluir pontos com escadas, cantos, plataformas móveis e áreas que exigem mais iluminação. Conferir rampas, degraus, plataformas, animações, portais, iluminação e HUD. Repetir três vezes antes de atribuir ganhos à build.
+1. **Comparar B53 e B54.** Gravar pelo menos dois minutos de combate após o aquecimento em PM-Amateur com quatro WarBots, mesmos clocks, rota e perfil. Usar `python3 lab/frame_budget.py nerf-B54.log --fps 60` e repetir com a B53. Alternar `mesh_pose_cache=1` e `0` em `render-B54.cfg` reiniciando o jogo. Conferir `pose_hits`, `pose_misses` e `pose_vertices` e desativar se o custo de desenho ou a cauda piorar. Incluir pontos com escadas, cantos, plataformas móveis e áreas que exigem mais iluminação. Conferir rampas, degraus, plataformas, animações, portais, iluminação e HUD. Repetir três vezes antes de atribuir ganhos à build.
 2. **Reduzir quedas.** Comparar P95 e P99, pior janela e quadros acima de 33,33 e 50 ms. Buscar menos de 1% acima de 33,33 ms e eliminar quedas sustentadas abaixo de 30 FPS. Cruzar ENGINE_COST, PLAYER_COST, TICK_BREAKDOWN, SLOW_COST e MESH_WORK com o custo de visibilidade e HUD.
 3. **Medir a margem para 60 FPS.** O limitador espera no mínimo 16.667 µs entre inícios de quadro. Separar atrasos do agendador com pace_us e contar estouros de trabalho com work_over_16667. Verificar também a fluidez de apresentação no console. Buscar 1.800 quadros seguidos com trabalho dentro do orçamento e verificar a taxa efetivamente entregue.
-4. **Avaliar P2P depois da estabilidade.** Repetir em três mapas. Buscar pelo menos 50 FPS em 95% das janelas e P95 local até 18 ms. Só então medir o custo de dois Vitas em rede local com um anfitrião autoritativo, atualizações a 10–20 Hz e interpolação. A B53 mantém a rede desligada.
+4. **Avaliar P2P depois da estabilidade.** Repetir em três mapas. Buscar pelo menos 50 FPS em 95% das janelas e P95 local até 18 ms. Só então medir o custo de dois Vitas em rede local com um anfitrião autoritativo, atualizações a 10–20 Hz e interpolação. A B54 mantém a rede desligada.

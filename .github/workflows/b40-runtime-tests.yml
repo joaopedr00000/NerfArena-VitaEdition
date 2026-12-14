@@ -1,7 +1,7 @@
-name: B53 - runtime regression tests
+name: B54 - runtime regression tests
 on:
   push:
-    branches: [experimental/b53-indexed]
+    branches: [experimental/b54-pose]
     paths: ['tools/**', 'lab/b40/**', 'lab/frame_budget.py', '.github/workflows/b40-runtime-tests.yml']
   workflow_dispatch:
 permissions:

@@ -140,6 +140,22 @@ int main(){
     assert(emit(0,103)==100 && d.out.size()==4 && d.indices[0]!=d.indices[3]);
     for(size_t j=0;j<full.size();++j)
         assert(!std::memcmp(&full[j],&d.out.at(d.indices[j]),sizeof(Vertex)));
+    auto reference=d.out;
+    auto key=NerfStream::topology.slot(103,0).generation;
+    auto& slot=NerfStream::poses[key%32];
+    assert(!slot.ready && emit(0,103)==100 && slot.ready);
+    d.out.clear();
+    assert(emit(0,103)==100 && !std::memcmp(d.out.data(),reference.data(),4*sizeof(Vertex)));
+    offsets[1]=0;
+    assert(emit(0,103)==100 && !slot.ready);
+    assert(std::memcmp(d.out.data(),reference.data(),4*sizeof(Vertex)));
+    assert(emit(0,103)==100 && slot.ready);
+    float uv[]={.534f,1.012f,.003f,.034f};
+    assert(slot.lookup(key,0,0,uv)==slot.Hit);
+    uv[2]=.5f;
+    assert(slot.lookup(key,0,0,uv)==slot.Cold);
+    assert(slot.lookup(key,0,0,uv)==slot.Build);
+    assert(slot.lookup(key+32,0,0,uv)==slot.Cold);
     f[1].Indices[0]=2;
     offsets[1]=0;
     f[100].material=7;
