@@ -1,4 +1,4 @@
-# Desempenho no PS Vita · B52
+# Desempenho no PS Vita · B53
 
 ## Referência medida
 
@@ -118,9 +118,31 @@ A integração em tools/b52.py modifica a engine no preparo do VPK. A simulaçã
 
 Alterar uma opção para 0 e reiniciar permite comparar esse recurso. LIGHT_WARM informa tempo, bytes estimados e mapas preparados. ENGINE_COST informa consultas e acertos no cenário fora das buscas, regiões reaproveitadas, testes de cilindro dispensados, repetições de caminhada poupadas e mapas de luz aproveitados. REACH_BATCH mantém os contadores das buscas.
 
+## B52 no Vita e prioridades da B53
+
+Os dois arquivos B52 têm o mesmo SHA-256. A sessão de PM-Amateur com quatro WarBots (e2db4e7) contém 192 janelas completas de combate, 23.040 quadros. A média foi 41,39 FPS, com 1.969 quadros acima de 33,33 ms, 88 acima de 50 ms e uma janela mínima de 25,14 FPS.
+
+| Média por quadro | Partida | 10 janelas abaixo de 30 FPS |
+| --- | ---: | ---: |
+| Desenho | 15,60 ms | 25,57 ms |
+| HUD dentro do desenho | 6,96 ms | 8,47 ms |
+| Canvas.DrawActor dentro do HUD | 2,86 ms | 4,07 ms |
+| Visibilidade dentro do desenho | 4,53 ms | 6,83 ms |
+| Simulação | 6,44 ms | 8,09 ms |
+
+O quadro 23534 levou 200,73 ms, incluindo 157,36 ms de simulação. Houve 26,63 ms de leitura de arquivos e zero tempo registrado em navegação nesse quadro. A origem do restante do pico continua em investigação. A espera GL média de 0,013 ms mede a fila. A ocupação da GPU permanece desconhecida.
+
+O caminho anterior expandiu 27.654.862 triângulos em cerca de 4,65 GB de dados de vértices durante a partida. O cache de VBO era consultado depois dessa expansão. A B53 envia índices de 16 bits para a GPU em lotes opacos reutilizados de 16 a 1.024 triângulos com pelo menos 25% de redução de vértices. Mantém a ordem, separa emendas UV e copia os índices para a fila do quadro. O custo adicional fixo é 152 KiB para índices e tabela temporária. A interpolação e a iluminação de malhas já usavam o shader. A física e a IA continuam na CPU.
+
+A guarda de caminhada da B52 registrou zero iterações poupadas. A B53 a desliga por padrão. MESH_WORK indica indexed_draws e vertices_saved. Cada vértice evitado poupa 56 bytes de preparação, descontando 6 bytes de índices por triângulo indexado. Comparar gpu_indexed=1 e 0 no perfil render-B53.cfg, mantendo o mesmo mapa e a mesma rota. Conferir animações, HUD, texturas e quedas após dez minutos. Medir o custo de PostRender e identificar os pacotes lidos durante os picos antes de ampliar a pré-carga.
+
+## Servidores comunitários
+
+Em 14/12/2026 a [lista pública da 333networks](https://master.333networks.com/json/nerfarena?r=100) retornou zero servidores de Nerf. Servidores privados ou não anunciados podem existir. A consulta manual no computador usa `python3 tools/multiplayer_discovery.py`, com intervalo de oito minutos. O VPK continua offline. A engine força NM_StandAlone e as classes UNetDriver e UNetConnection estão vazias. Para jogar em servidores existentes, implementar o protocolo UE1 da versão do jogo, negociação de pacotes, canais confiáveis, replicação e correção de movimento. Validar em rede local com servidor de PC antes do teste comunitário.
+
 ## Próximas etapas
 
-1. **Comparar B51 e B52.** Gravar pelo menos dois minutos de combate após o aquecimento em PM-Amateur com quatro WarBots, mesmos clocks, rota e perfil. Usar `python3 lab/frame_budget.py nerf-B52.log --fps 60` e repetir com a B51. Incluir pontos com escadas, cantos, plataformas móveis e áreas que exigem mais iluminação. Conferir rampas, degraus, plataformas, animações, portais, iluminação e HUD. Repetir três vezes antes de atribuir ganhos à build.
+1. **Comparar B52 e B53.** Gravar pelo menos dois minutos de combate após o aquecimento em PM-Amateur com quatro WarBots, mesmos clocks, rota e perfil. Usar `python3 lab/frame_budget.py nerf-B53.log --fps 60` e repetir com a B52. Incluir pontos com escadas, cantos, plataformas móveis e áreas que exigem mais iluminação. Conferir rampas, degraus, plataformas, animações, portais, iluminação e HUD. Repetir três vezes antes de atribuir ganhos à build.
 2. **Reduzir quedas.** Comparar P95 e P99, pior janela e quadros acima de 33,33 e 50 ms. Buscar menos de 1% acima de 33,33 ms e eliminar quedas sustentadas abaixo de 30 FPS. Cruzar ENGINE_COST, PLAYER_COST, TICK_BREAKDOWN, SLOW_COST e MESH_WORK com o custo de visibilidade e HUD.
 3. **Medir a margem para 60 FPS.** O limitador espera no mínimo 16.667 µs entre inícios de quadro. Separar atrasos do agendador com pace_us e contar estouros de trabalho com work_over_16667. Verificar também a fluidez de apresentação no console. Buscar 1.800 quadros seguidos com trabalho dentro do orçamento e verificar a taxa efetivamente entregue.
-4. **Avaliar P2P depois da estabilidade.** Repetir em três mapas. Buscar pelo menos 50 FPS em 95% das janelas e P95 local até 18 ms. Só então medir o custo de dois Vitas em rede local com um anfitrião autoritativo, atualizações a 10–20 Hz e interpolação. A B52 mantém a rede desligada.
+4. **Avaliar P2P depois da estabilidade.** Repetir em três mapas. Buscar pelo menos 50 FPS em 95% das janelas e P95 local até 18 ms. Só então medir o custo de dois Vitas em rede local com um anfitrião autoritativo, atualizações a 10–20 Hz e interpolação. A B53 mantém a rede desligada.

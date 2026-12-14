@@ -15,13 +15,16 @@ struct Mesh {
 };
 struct Device {
     std::vector<Vertex> out;
+    std::vector<uint16_t> indices;
     bool fail=false;
     int draws=0;
-    Vertex* NerfGpuReserve(int*, int&, unsigned flags, unsigned n, float& u, float& v) {
+    Vertex* NerfGpuReserve(int*, int&, unsigned flags, unsigned n, float& u, float& v,const uint16_t* elements,unsigned unique) {
         assert(flags==77 && n<=2000 && n>=4);
         if (fail) return nullptr;
         u=.003f; v=.034f;
-        out.resize(3*n);
+        indices.clear();
+        if(elements)indices.assign(elements,elements+n*3);
+        out.resize(unique?unique:3*n);
         return out.data();
     }
     void NerfGpuEnd(){++draws;}
@@ -121,6 +124,25 @@ int main(){
         assert(emit(0,key)==2000 && reads==before);
     }
     assert(emit(0,10)==2000 && reads>before);
+    f[100].material=3;
+    for(int j=0;j<100;++j)f[j].material=7;
+    assert(emit(0,102)==100 && d.indices.empty());
+    auto full=d.out;
+    assert(emit(0,102)==100 && d.indices.size()==300 && d.out.size()==3);
+    for(size_t j=0;j<full.size();++j)
+        assert(!std::memcmp(&full[j],&d.out.at(d.indices[j]),sizeof(Vertex)));
+    // Same position and normal but a UV seam must remain two vertices.
+    m.Wedges.push_back({2,33,41});
+    f[1].Indices[0]=3;
+    offsets[1]=3;
+    assert(emit(0,103)==100 && d.indices.empty());
+    full=d.out;
+    assert(emit(0,103)==100 && d.out.size()==4 && d.indices[0]!=d.indices[3]);
+    for(size_t j=0;j<full.size();++j)
+        assert(!std::memcmp(&full[j],&d.out.at(d.indices[j]),sizeof(Vertex)));
+    f[1].Indices[0]=2;
+    offsets[1]=0;
+    f[100].material=7;
     d.fail=true;
     assert(emit(0,10)==0 && !available);
     // Three independent partitions reproduce serial payload exactly.

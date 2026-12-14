@@ -19,10 +19,14 @@ static_assert(sizeof(PreparedVertex)==4);
 struct Topology {
     struct Entry {
         std::uint32_t id;
-        std::size_t first, faces, offset, count, highest;
+        std::size_t first, faces, offset, count, highest, unique;
     };
     static constexpr std::size_t capacity=24576;
     PreparedVertex data[capacity*3];
+    // Each corner needs both its position index and its UV bytes.
+    // Preserve texture seams. Only build the remap on a topology miss.
+    std::uint16_t indices[capacity*3];
+    std::uint16_t table[4096];
     Entry slots[256]{};
     std::size_t used=0;
 
@@ -38,14 +42,32 @@ struct Topology {
         return data+e.offset*3;
     }
     void store(std::uint32_t id,std::size_t first,std::size_t faces,
-               const PreparedVertex* src,std::size_t count,std::size_t highest) {
+               const PreparedVertex* src,std::size_t count,std::size_t highest,bool indexed) {
         if (!id || count>capacity) return;
         if (used+count>capacity) {
             for (auto& e:slots) e.id=0;
             used=0;
         }
-        std::memcpy(data+used*3,src,count*3*sizeof(*src));
-        slot(id,first)={id,first,faces,used,count,highest};
+        auto* dst=data+used*3;
+        std::size_t unique=0;
+        if(indexed && count>=16 && count<=1024) {
+            std::fill_n(table,4096,std::uint16_t(0));
+            for(std::size_t i=0;i<count*3;++i) {
+                const auto v=src[i];
+                const std::uint32_t key=v.index|(std::uint32_t(v.u)<<16)|(std::uint32_t(v.v)<<24);
+                unsigned h=(key*2654435761u)>>20;
+                while(table[h] && std::memcmp(dst+table[h]-1,&v,sizeof(v))!=0)
+                    h=(h+1)&4095;
+                if(!table[h]) {
+                    dst[unique++]=v;
+                    table[h]=std::uint16_t(unique);
+                }
+                indices[used*3+i]=table[h]-1;
+            }
+            if(unique*4>count*9)unique=0; // require at least 25% fewer vertices
+        }
+        if(!unique)std::memcpy(dst,src,count*3*sizeof(*src));
+        slot(id,first)={id,first,faces,used,count,highest,unique};
         used+=count;
     }
 };
@@ -101,6 +123,13 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
     PreparedVertex scratch[6000];
     std::size_t count=0, highest=0;
     const auto* prepared=id ? topology.find(id,first,faces.size(),limit-last,count) : nullptr;
+    const std::uint16_t* elements=nullptr;
+    std::size_t unique=0;
+    if (prepared) {
+        const auto& entry=topology.slot(id,first);
+        unique=entry.unique;
+        if(unique)elements=topology.indices+entry.offset*3;
+    }
     if (!prepared) {
       bool complete=true;
       for (; count < maxCount; ++count) {
@@ -118,7 +147,12 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
         if (k != 3) { complete=false; break; }
       }
       if (count<4) return 0;
-      if (id && complete) topology.store(id,first,faces.size(),scratch,count,highest);
+#ifdef __vita__
+      static const bool indexed=VitaConfigInt("gpu_indexed",1)!=0;
+#else
+      constexpr bool indexed=true;
+#endif
+      if (id && complete) topology.store(id,first,faces.size(),scratch,count,highest,indexed);
       prepared=scratch;
     }
 #ifdef __vita__
@@ -128,7 +162,7 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
     }
 #endif
     float um = 0, vm = 0;
-    auto* out = device->NerfGpuReserve(frame, info, flags, unsigned(count), um, vm);
+    auto* out = device->NerfGpuReserve(frame, info, flags, unsigned(count), um, vm, elements, unsigned(unique));
     if (!out) {
         // Serial GL or shader fallback. Do not rescan the tail for every face.
         available = false;
@@ -138,7 +172,7 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
     // heap operations between reserving it and filling the last vertex.
     using Vertex = std::remove_reference_t<decltype(*out)>;
     static_assert(sizeof(Vertex) == 14 * sizeof(float));
-    const std::size_t total=count*3;
+    const std::size_t total=unique ? unique : count*3;
     const std::size_t off0=offsets[0],off1=offsets[1];
 #ifdef __vita__
     auto fill=[&](int part) {
@@ -149,7 +183,11 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
     static const unsigned threshold=unsigned(std::clamp(VitaConfigInt("mesh_stream_worker_min",768),128,2000));
     // Alloc reserves ordinary malloc-backed recording-arena memory. Submit
     // happens later on the engine thread. Join is mandatory before End.
-    const bool large=count>=threshold;
+    if(unique) {
+        ++NerfMeshWork::stats.indexedDraws;
+        NerfMeshWork::stats.verticesSaved+=count*3-unique;
+    }
+    const bool large=total>=threshold*3;
     const auto began=large?sceKernelGetProcessTimeWide():0;
     if(parallel && large && VitaJobs::Mode()>=2 &&
        !VitaJobs::asyncActive && !VitaJobs::AnyLane()) {

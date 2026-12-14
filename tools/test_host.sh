@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 vita=work/flipendo/vita
 flags=(-std=c++17 -O2 -Wall -Wextra -Werror -pthread)
+python3 tools/multiplayer_discovery.py --self-test
 for test in log_cleanup frame_window vm_dispatch collision_perf render_perf audio_perf mesh_stream route_index scene stability hotpath50; do
     echo "Checking $test"
     g++ "${flags[@]}" "tools/test_$test.cpp" -o "work/test_$test"
