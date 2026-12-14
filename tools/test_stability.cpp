@@ -17,6 +17,15 @@ int main() {
     assert(b.delay(r,1,99,4,3500) && r.since==99);
     assert(!b.delay(r,1,100,4,0));
     // Sustained overload, with the same traversal order on every frame.
+    Budget predictive;
+    Refresh pending;
+    assert(!predictive.delay(pending,1,1,0.49,3500,9000));
+    assert(!predictive.delay(pending,1,2,2.5,3500,1000));
+    assert(predictive.delay(pending,1,3,2.5,3500,1001));
+    assert(predictive.delay(pending,1,3,2.5,3500,0));
+    assert(predictive.delay(pending,1,4,2.5,3500,1200));
+    assert(predictive.delay(pending,1,5,2.5,3500,1200));
+    assert(!predictive.delay(pending,1,6,2.5,3500,1200));
     Budget busy;
     std::array<Refresh,128> maps{};
     std::array<unsigned,128> last{};

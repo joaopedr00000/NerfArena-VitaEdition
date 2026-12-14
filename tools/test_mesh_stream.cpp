@@ -33,6 +33,13 @@ int main(){
         m.Verts.push_back({i+.25f,i-.2f,i*1.5f});
         m.Normals.push_back({i-.93f,i+.77f,i*1.3f});
     }
+    NerfStream::PreparedVertex same{2,20,50};
+    Vertex result{};
+    NerfStream::Fill(&result,&same,m,0,1,3,3,1,2,.5f,.25f);
+    auto pos=m.Verts[5], normal=m.Normals[5];
+    Vertex expected{{pos.x,pos.y,pos.z},{pos.x,pos.y,pos.z},
+                    {normal.x,normal.y,normal.z},{normal.x,normal.y,normal.z},{10,25}};
+    assert(!std::memcmp(&result,&expected,sizeof(result)));
     std::vector<Face> f(2010);
     int info=0;
     bool available=true;

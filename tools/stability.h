@@ -11,7 +11,7 @@ struct Budget {
     std::uint64_t frame=0, priority=0, next=0, oldest=0;
     bool extraUsed=false;
     bool delay(Refresh& r,std::uint64_t id,std::uint64_t now,
-               double spentMs,int limitUs) {
+               double spentMs,int limitUs,unsigned predictedUs=0) {
         if (now!=frame) {
             priority=now==frame+1 ? next : 0;
             next=oldest=0;
@@ -21,7 +21,9 @@ struct Budget {
         if (!limitUs || !now) { r={}; return false; }
         if (r.skippedAt==now) return true;
         if (r.skippedAt+1!=now) r={};
-        if (spentMs*1000.0 < limitUs) { r={}; return false; }
+        // Allow progress at the start of a frame even after an unusually costly build.
+        const double spentUs=spentMs*1000.0;
+        if (spentUs < limitUs && (spentUs<500 || spentUs+predictedUs<=limitUs)) { r={}; return false; }
         if (!r.since) r.since=now;
         // Stagger deadlines over map IDs. Never starve a continuously
         // visible lightmap, even if every frame spends its budget early.

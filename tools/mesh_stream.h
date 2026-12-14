@@ -18,13 +18,27 @@ template<class Vertex,class Mesh>
 inline void Fill(Vertex* out, const PreparedVertex* input, const Mesh& mesh,
                  std::size_t first,std::size_t end,std::size_t off0,std::size_t off1,
                  float us,float vs,float um,float vm) {
+    if (first>=end) return;
+    const auto* positions=mesh.Verts.data()+off0;
+    const auto* normals=mesh.Normals.data()+off0;
+    if (off0==off1) {
+        for (std::size_t i=first;i<end;++i) {
+            const auto& q=input[i];
+            const auto& p=positions[q.index];
+            const auto& n=normals[q.index];
+            out[i]=Vertex{{p.x,p.y,p.z},{p.x,p.y,p.z},{n.x,n.y,n.z},{n.x,n.y,n.z},
+                          {(q.u*us)*um,(q.v*vs)*vm}};
+        }
+        return;
+    }
+    const auto* nextPositions=mesh.Verts.data()+off1;
+    const auto* nextNormals=mesh.Normals.data()+off1;
     for (std::size_t i=first;i<end;++i) {
         const auto& q=input[i];
-        const auto a=q.index+off0,b=q.index+off1;
-        const auto& p=mesh.Verts[a];
-        const auto& t=mesh.Verts[b];
-        const auto& n=mesh.Normals[a];
-        const auto& m=mesh.Normals[b];
+        const auto& p=positions[q.index];
+        const auto& t=nextPositions[q.index];
+        const auto& n=normals[q.index];
+        const auto& m=nextNormals[q.index];
         out[i]=Vertex{{p.x,p.y,p.z},{t.x,t.y,t.z},{n.x,n.y,n.z},{m.x,m.y,m.z},
                       {(q.u*us)*um,(q.v*vs)*vm}};
     }
