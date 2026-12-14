@@ -94,6 +94,10 @@ int main(){
             float a=6.28318531f*j/n;
             v[j]={x+r*std::cos(a),y+r*std::sin(a),z+.2f*std::sin(a)};
         }
+        if(i%7==0)std::reverse(v,v+n);
+        if(i%9==0 && n>6)std::swap(v[1],v[5]); // irregular polygon fallback
+        if(i%13==0)v[1]=v[0]; // zero-length edge
+        if(i%17==0)v[2].y=v[1].y; // horizontal edge
         bool solid=i%3!=0;
         vec3 scattered[65]{};
         BspVert order[32];

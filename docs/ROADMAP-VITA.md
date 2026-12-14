@@ -1,4 +1,4 @@
-# Desempenho no PS Vita · B51
+# Desempenho no PS Vita · B52
 
 ## Referência medida
 
@@ -12,6 +12,7 @@ PM-Amateur, quatro WarBots, após aquecimento. As janelas têm 120 quadros. A m�
 | B47 d43c34c | 24.120 | 43,09 | 1.843 (7,64%) | 2 | 186,80 ms |
 | B48 1bbd0fa | 21.360 | 38,69 | 3.668 (17,17%) | 1 | 184,46 ms |
 | B49 11a3f94 | 4.080 | 42,04 | 399 (9,78%) | 0 | 76,46 ms |
+| B51 ef86807 | 2.760 | 31,17 | 1.053 (38,15%) | 3 | 180,59 ms |
 
 A B44 ativou a recuperação e ficou sem o shader de malhas e a thread GL. A B45 usou ambos, com CPU a 500 MHz e GPU a 222 MHz. A diferença inclui essa mudança de perfil. A pior janela da B45 ficou em 29,37 FPS. Houve 25 quadros acima de 50 ms e três picos de pelo menos 100 ms fora da partida.
 
@@ -87,9 +88,39 @@ As quatro opções vêm ligadas. Para comparar, alterar uma por vez para 0 e rei
 
 A engine também evita o despacho vazio de física quando não há contato pendente e usa argumentos na pilha nas chamadas de desenho e de atualização do console. PLAYER_COST registra tempos acumulados do jogador e ground_reuses por 120 quadros. MESH_WORK registra topology_hits e topology_tris.
 
+## B51 no console
+
+O log do commit ef86807 registra 2.760 quadros válidos em PM-Amateur, com quatro WarBots, CPU a 500 MHz e GPU a 222 MHz. As sessões da B49 e B51 têm duração e trajetos diferentes. A B50 só registrou aquecimento. Esses dados mostram onde a B51 gastou tempo, sem isolar o custo de cada alteração.
+
+| Quadros da B51 | FPS médio | Simulação | Navegação dentro da simulação | Desenho | Passos com piso confirmado por quadro |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 961–1.800 | 43,30 | 5,54 ms | 0,84 ms | 15,38 ms | 14,4 |
+| 1.801–2.520 | 25,81 | 9,67 ms | 2,53 ms | 27,07 ms | 23,3 |
+| 3.241–3.720 | 21,95 | 23,25 ms | 2,46 ms | 20,44 ms | 67,7 |
+| 961–3.720, partida inteira medida | 31,17 | 10,34 ms | 1,78 ms | 19,70 ms | 27,3 |
+
+O pior bloco de 120 quadros caiu para 20,24 FPS. Dos 266 quadros acima de 50 ms, 136 registraram mais de 6 ms de navegação. O quadro 2153 gastou 57,28 ms em duas chamadas de navegação. Nas amostras 3359 e 3599, uma única chamada de física consumiu mais de 14 ms. O total de confirmações de piso inclui todos os atores e subpassos. A B52 mede separadamente quantas repetições dispensou.
+
+O pior quadro foi o 2283. Dos 180,59 ms, a reconstrução de iluminação consumiu 132,14 ms. Na partida, o HUD custou 7,18 ms e a visibilidade 5,62 ms por quadro, ambos incluídos no desenho. A espera GL foi de 0,014 ms em média. O log não mede a ocupação interna da GPU.
+
+## B52 experimental
+
+A integração em tools/b52.py modifica a engine no preparo do VPK. A simulação mantém o passo máximo de 20 ms, a frequência dos scripts dos bots e os candidatos de navegação. A resolução permanece em 960 × 544.
+
+| Opção em render-B52.cfg | Trabalho reduzido |
+| --- | --- |
+| world_sweep_reuse=1 | Reutiliza colisões exatas com o cenário estático entre passos e buscas. As 4.096 entradas armazenam índices e valores numéricos. A chave inclui a geração do modelo e do mapa. Atores e plataformas móveis continuam sendo testados ao vivo. |
+| sweep_actor_bounds=1 | Evita a interseção detalhada de cilindros fora da área do movimento. O ator que se move também deixa de testar colisão consigo mesmo. |
+| walk_retry_guard=1 | Encerra as tentativas restantes do subpasso do bot após duas tentativas completas contra a mesma parede estática, sem avanço, consumo de tempo, mudança de velocidade, aceleração ou objetivo. Pode reduzir eventos repetidos de parede. Verificar cantos e escadas. |
+| region_reuse=1 | Reaproveita a folha BSP do corpo, pés e cabeça quando a posição é idêntica. Consulta o ator da zona a cada uso. |
+| clip_pairs=1 | Percorre as duas bordas do polígono juntas e evita preencher duas tabelas por linha. Mantém o método anterior para contornos irregulares e intervalos curtos. |
+| light_warm_ms=1200 | Antecipa luzes estáticas durante a carga. O orçamento de 1,2 s é verificado entre superfícies. A reserva estimada é de até 8 MiB e respeita a folga do heap. A primeira exibição confere a versão da luz e as coordenadas antes de reutilizar as cores. |
+
+Alterar uma opção para 0 e reiniciar permite comparar esse recurso. LIGHT_WARM informa tempo, bytes estimados e mapas preparados. ENGINE_COST informa consultas e acertos no cenário fora das buscas, regiões reaproveitadas, testes de cilindro dispensados, repetições de caminhada poupadas e mapas de luz aproveitados. REACH_BATCH mantém os contadores das buscas.
+
 ## Próximas etapas
 
-1. **Comparar B50 e B51.** Gravar pelo menos dois minutos de combate após o aquecimento em PM-Amateur com quatro WarBots, mesmos clocks, rota e perfil. Usar `python3 lab/frame_budget.py nerf-B51.log --fps 60` e repetir com a B50. Conferir rampas, degraus, plataformas, animações, portais, iluminação e HUD. Repetir três vezes antes de atribuir ganhos à build.
-2. **Reduzir quedas.** Comparar P95 e P99, pior janela e quadros acima de 33,33 e 50 ms. Buscar menos de 1% acima de 33,33 ms e eliminar quedas sustentadas abaixo de 30 FPS. Cruzar PLAYER_COST, TICK_BREAKDOWN, SLOW_COST e MESH_WORK com o custo de visibilidade e HUD.
+1. **Comparar B51 e B52.** Gravar pelo menos dois minutos de combate após o aquecimento em PM-Amateur com quatro WarBots, mesmos clocks, rota e perfil. Usar `python3 lab/frame_budget.py nerf-B52.log --fps 60` e repetir com a B51. Incluir pontos com escadas, cantos, plataformas móveis e áreas que exigem mais iluminação. Conferir rampas, degraus, plataformas, animações, portais, iluminação e HUD. Repetir três vezes antes de atribuir ganhos à build.
+2. **Reduzir quedas.** Comparar P95 e P99, pior janela e quadros acima de 33,33 e 50 ms. Buscar menos de 1% acima de 33,33 ms e eliminar quedas sustentadas abaixo de 30 FPS. Cruzar ENGINE_COST, PLAYER_COST, TICK_BREAKDOWN, SLOW_COST e MESH_WORK com o custo de visibilidade e HUD.
 3. **Medir a margem para 60 FPS.** O limitador espera no mínimo 16.667 µs entre inícios de quadro. Separar atrasos do agendador com pace_us e contar estouros de trabalho com work_over_16667. Verificar também a fluidez de apresentação no console. Buscar 1.800 quadros seguidos com trabalho dentro do orçamento e verificar a taxa efetivamente entregue.
-4. **Avaliar P2P depois da estabilidade.** Repetir em três mapas. Buscar pelo menos 50 FPS em 95% das janelas e P95 local até 18 ms. Só então medir o custo de dois Vitas em rede local com um anfitrião autoritativo, atualizações a 10–20 Hz e interpolação. A B51 mantém a rede desligada.
+4. **Avaliar P2P depois da estabilidade.** Repetir em três mapas. Buscar pelo menos 50 FPS em 95% das janelas e P95 local até 18 ms. Só então medir o custo de dois Vitas em rede local com um anfitrião autoritativo, atualizações a 10–20 Hz e interpolação. A B52 mantém a rede desligada.

@@ -47,12 +47,14 @@ def main():
                           engine / "Collision/BottomLevel/TraceAABBModel.cpp")
     subprocess.run([sweeps], check=True, cwd=out, timeout=60)
 
+    subprocess.run([compile_test("sweep52", "-I", engine)], cwd=out, check=True, timeout=30)
+
     records = []
     for kernel in (root / "work/b43-sweep.cpp", engine / "Collision/BottomLevel/TraceAABBModel.cpp"):
         exe = compile_test("compare_sweep", "-I", engine, "-I", engine / "Collision/BottomLevel", kernel)
         records.append(subprocess.check_output([exe], cwd=out, timeout=60))
     assert records[0] == records[1]
-    print("12000 exact B43/B44 sweep transcripts matched")
+    print("12000 exact B43/B52 sweep transcripts matched")
 
     extract(engine / "Packages/Engine/Actors/Pawn/UPawn_Path.cpp", "HostRoutes.h",
             "namespace {\nstruct NerfInventoryRoutes", "UObject* UPawn::FindBestInventoryPath")
@@ -93,6 +95,11 @@ def main():
     subprocess.run([compile_test("../../tools/test_scene")], cwd=out, check=True, timeout=60)
     subprocess.run([compile_test("../../tools/test_stability")], cwd=out, check=True, timeout=60)
 
+    lights = engine / "Light/LightSystem_Light.cpp"
+    extract(lights, "HostWarm.h", "void LightSystem::WarmMaps52()", "TextureInfo LightSystem::GetLevelLightmap(")
+    extract(lights, "HostWarmDraw.h", "if(!dynamicMover && model==engine->Level->Model && !warmed52.empty()",
+            "if (dynamicMover)")
+    subprocess.run([compile_test("warm52")], cwd=out, check=True, timeout=30)
     shadow = (engine / "Light/Shadowmap.cpp").read_text()
     (out / "HostShadow.h").write_text(shadow[shadow.index("Shadowmap::Shadowmap()"):])
     extract(engine / "Native/NObject.cpp", "HostHUD.h", "static bool NerfHudName(",
