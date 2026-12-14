@@ -88,7 +88,7 @@ def main(root):
     # Actor behavior and call order stay unchanged.
     p=e/"Packages/Engine/Actors/UActor.cpp"
     s=p.read_text()
-    s='#include "NerfFrameMetrics.h"\n#include "tick_breakdown50.h"\n'+s
+    s=once(s,'#include "Precomp.h"','#include "Precomp.h"\n#include "NerfFrameMetrics.h"\n#include "tick_breakdown50.h"')
     a=s.index("void UActor::Tick(float elapsed)")
     b=s.index("\nbool UActor::Move(",a)
     body=s[a:b]
@@ -98,7 +98,12 @@ def main(root):
         ("StateFrame->Tick();","State"),
         ("TickPhysics(elapsed);","Physics"),
         ("CallEvent(this, EventName::Timer);","Timer")]:
-        body=once(body,old,"NerfTick50::Measure(NerfTick50::"+stage+
+        # The pinned port preserves both physics orderings (UE1 and
+        # KnowWonder). Instrument both sites without changing their guards.
+        expected=2 if stage=="Physics" else 1
+        if body.count(old)!=expected:
+            raise RuntimeError(f"B50 {stage}: expected {expected} call sites, got {body.count(old)}")
+        body=body.replace(old,"NerfTick50::Measure(NerfTick50::"+stage+
             ",NerfFrameMetrics::Now,[&](){"+old+"});")
     p.write_text(s[:a]+body+s[b:])
     p=e/"Packages/Engine/Resources/Level/ULevel.cpp"
