@@ -59,6 +59,21 @@ int main() {
     assert(gate.stop(&wall2,true));
     assert(!gate.stop(nullptr,true) && !gate.stop(&wall2,true));
 
+    // B55 uses the blocking actor as the key, scoped to one substep.
+    for (unsigned mask=0;mask<32;++mask) {
+        Retry<UActor> blocked;
+        bool prior=false;
+        for (unsigned i=0;i<5;++i) {
+            bool stationary=(mask & (1u<<i))!=0;
+            assert(blocked.stop(&actor,stationary)==(stationary && prior));
+            prior=stationary;
+        }
+        assert(!blocked.stop(&other,true));
+        assert(!blocked.stop(nullptr,true));
+        assert(!blocked.stop(&other,true));
+        assert(blocked.stop(&other,true));
+    }
+
     std::mt19937 rng(52);
     std::uniform_real_distribution<float> coord(-2500,2500), unit(0,1);
     for(int i=0;i<50000;++i) {

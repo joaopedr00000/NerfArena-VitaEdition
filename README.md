@@ -4,9 +4,9 @@ A native PlayStation Vita port of **Nerf Arena Blast (1999)** by [João Pedro / 
 
 The game is already running natively on real PlayStation Vita hardware at **960 × 544**, achieving **near-stable 30 FPS during gameplay**, with occasional dips below 30 FPS observed in recent testing. Experimental benchmarks have approached **50 FPS**, thanks to multicore processing (Dynamic CPU Workload), GPU-assisted rendering and engine-level optimizations, including navigation and resource caching. Benchmark results do not represent sustained gameplay performance.
 
-See the [B004–B53 history and B54 validation roadmap](docs/ROADMAP-VITA.md) and the [LAB08 comparison procedure](docs/B44-LAB08.md) in Portuguese. Sustained 60 FPS still needs verification on a Vita.
+See the [B004–B54 history and B55 validation roadmap](docs/ROADMAP-VITA.md) and the [LAB08 comparison procedure](docs/B44-LAB08.md) in Portuguese. Sustained 60 FPS still needs verification on a Vita.
 
-**B54 experimental build** preserves old logs and render profiles by default. To enable startup cleanup, back up edited profiles and set `cleanup_old_versions=1` in `ux0:data/nerfvita/render-B54.cfg`. The current run writes to `ux0:data/nerfvita/nerf-B54.log`.
+**B55 experimental build** preserves old logs and render profiles by default. To enable startup cleanup, back up edited profiles and set `cleanup_old_versions=1` in `ux0:data/nerfvita/render-B55.cfg`. The current run writes to `ux0:data/nerfvita/nerf-B55.log`.
 
 [Support development on Ko-fi](https://ko-fi.com/joaopedr00000)
 

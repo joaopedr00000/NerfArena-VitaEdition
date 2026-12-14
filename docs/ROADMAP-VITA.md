@@ -1,6 +1,6 @@
-# Desempenho no PS Vita · B54
+# Desempenho no PS Vita · B55
 
-## Da primeira partida à B54
+## Da primeira partida à B55
 
 - **B004** (4f6a794) — primeira jogável, com cursor nativo no console UWindow. Sem log comparável para calcular o ganho percentual desde essa versão.
 - **B005–B012** — tarefas em paralelo, iluminação em lotes, PDA adaptado ao Vita, perfis por versão, testes de resolução e medição por quadro.
@@ -10,7 +10,8 @@
 - **B039–B043** — orçamento de 16,67 ms, envio direto à fila GL, preparação paralela de malhas e redução de leituras do HUD.
 - **B044–B049** — recuperação gráfica, ajustes de iluminação e visibilidade, controle de picos e otimizações de navegação.
 - **B050–B053** — reaproveitamento de projeções, topologia e consultas de física, telemetria da simulação e índices de 16 bits para malhas opacas.
-- **B054** — cache experimental de pares de quadros de animação. Aguarda medição no console.
+- **B054** — cache experimental de pares de quadros de animação. A sessão registrou uma queda concentrada na simulação.
+- **B055** — limite de tentativas repetidas de caminhada de bots e medição de bloqueios.
 
 ## Referência medida
 
@@ -29,6 +30,7 @@ PM-Amateur, quatro WarBots, após aquecimento. As janelas têm 120 quadros. A m�
 | B51 ef86807 | 2.760 | 31,17 | 1.053 (38,15%) | 3 | 180,59 ms |
 | B52 e2db4e7 | 23.040 | 41,39 | 1.969 (8,55%) | 1 | 200,73 ms |
 | B53 0024443 | 22.080 | 41,05 | 1.549 (7,02%) | 2 | 212,57 ms |
+| B54 000307c | 5.040 | 28,52 | 2.483 (49,27%) | 0 | 88,51 ms |
 
 O traço indica contador indisponível. A B50 não forneceu combate suficiente após o aquecimento. Da B39 à B53, a média subiu 4,6% e a proporção de quadros acima de 33,33 ms caiu 55,0%. Da B44 à B53, os valores foram +14,7% e −68,7%. São sessões diferentes, com rotas, durações e perfis variáveis. A B45 ainda registra a melhor média da tabela.
 
@@ -168,9 +170,15 @@ Na sessão completa, MESH_WORK registrou 148.836 desenhos indexados e 70.337.121
 
 A B54 reserva menos de 680 KiB para 32 entradas de até 384 vértices únicos. Na segunda ocorrência grava o resultado e a partir da terceira pode copiá-lo para a fila do quadro. A chave verifica a geração da topologia, ambos os deslocamentos e os quatro fatores de textura. A GPU continua interpolando a animação a cada desenho. A IA e a resolução permanecem iguais.
 
+## Regressão na sessão B54
+
+Em PM-Amateur, quatro WarBots, CPU 500 MHz e GPU 222 MHz, a pior janela caiu para 20,65 FPS. Houve 308 quadros acima de 50 ms (6,11%). Em 2.317 dos 2.483 quadros lentos, a atualização levou pelo menos 8 ms. O desenho passou de 15,72 para 15,53 ms e a atualização passou de 6,63 para 17,76 ms. As amostras de física a cada 120 quadros subiram de 3,42 para 11,41 ms em média. WBVince foi o ator mais caro em 23 das 42 amostras. As consultas ao mundo subiram de 81 para 216 por quadro. A janela encerrada em 5160 teve 51.330 consultas, 48.656 atendidas pelo cache.
+
+A sessão completa teve 23.354 acertos e 7.969 falhas no cache de poses. As partidas têm durações e trajetórias distintas. Os dados não isolam o efeito do cache. A B55 conserva o cache e testa a hipótese de repetição de colisões sem avanço.
+
 ## Próximas etapas
 
-1. **Comparar B53 e B54.** Gravar pelo menos dois minutos de combate após o aquecimento em PM-Amateur com quatro WarBots, mesmos clocks, rota e perfil. Usar `python3 lab/frame_budget.py nerf-B54.log --fps 60` e repetir com a B53. Alternar `mesh_pose_cache=1` e `0` em `render-B54.cfg` reiniciando o jogo. Conferir `pose_hits`, `pose_misses` e `pose_vertices` e desativar se o custo de desenho ou a cauda piorar. Incluir pontos com escadas, cantos, plataformas móveis e áreas que exigem mais iluminação. Conferir rampas, degraus, plataformas, animações, portais, iluminação e HUD. Repetir três vezes antes de atribuir ganhos à build.
+1. **Validar B55.** Alternar `walk_retry_guard=1` e `0` em `render-B55.cfg`, reiniciando o jogo. Repetir a mesma rota com quatro bots. Conferir `walk_attempts`, `walk_stalls`, `walk_retries_saved`, consultas por quadro e tempo de atualização. A guarda só encerra novas tentativas no mesmo subpasso após dois bloqueios seguidos pelo mesmo obstáculo sem avanço ou consumo de tempo. Conferir encontros entre bots, cantos, escadas, plataformas e eventos de contato. Se houver mudanças de comportamento, desativar a guarda. Se não houver economia, rastrear chamadas de movimento durante eventos de colisão. Testar `mesh_pose_cache` separadamente mantendo a guarda fixa.
 2. **Reduzir quedas.** Comparar P95 e P99, pior janela e quadros acima de 33,33 e 50 ms. Buscar menos de 1% acima de 33,33 ms e eliminar quedas sustentadas abaixo de 30 FPS. Cruzar ENGINE_COST, PLAYER_COST, TICK_BREAKDOWN, SLOW_COST e MESH_WORK com o custo de visibilidade e HUD.
 3. **Medir a margem para 60 FPS.** O limitador espera no mínimo 16.667 µs entre inícios de quadro. Separar atrasos do agendador com pace_us e contar estouros de trabalho com work_over_16667. Verificar também a fluidez de apresentação no console. Buscar 1.800 quadros seguidos com trabalho dentro do orçamento e verificar a taxa efetivamente entregue.
 4. **Avaliar P2P depois da estabilidade.** Repetir em três mapas. Buscar pelo menos 50 FPS em 95% das janelas e P95 local até 18 ms. Só então medir o custo de dois Vitas em rede local com um anfitrião autoritativo, atualizações a 10–20 Hz e interpolação. A B54 mantém a rede desligada.
