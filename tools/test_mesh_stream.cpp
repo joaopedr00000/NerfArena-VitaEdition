@@ -45,10 +45,10 @@ int main(){
     bool available=true;
     int offsets[]={0,3};
     unsigned reads=0;
-    auto emit=[&](std::size_t first) {
+    auto emit=[&](std::size_t first,unsigned id=0) {
         return NerfStream::Emit(f,first,[](const Face& x){return x.material==7;},
             [&](const Face& x,int k,uint8_t& u,uint8_t& v){++reads;return NerfStream::LodIndex(m,0,x,k,u,v);},
-            &d,&info,info,77,m,offsets,.534f,1.012f,available);
+            &d,&info,info,77,m,offsets,.534f,1.012f,available,id);
     };
     assert(emit(0)==2000 && d.out.size()==6000);
     assert(reads==6000);
@@ -88,6 +88,41 @@ int main(){
     m.ReMapAnimVerts[2]=65535;
     m.Wedges[2].U=255;
     assert(emit(0)==8 && d.out.front().uv[0]==(255.f*.534f)*.003f);
+    // Same topology, different poses. Check the index bound even on hits.
+    m.ReMapAnimVerts={0,2,1};
+    m.Verts.resize(6);
+    m.Normals.resize(6);
+    assert(emit(0,2)==8);
+    unsigned partialReads=reads;
+    assert(emit(0,2)==8 && reads>partialReads); // malformed run never cached
+    f[8].material=3;
+    assert(emit(0,3)==8);
+    auto baseline=d.out;
+    unsigned before=reads;
+    assert(emit(0,3)==8 && reads==before);
+    assert(!std::memcmp(baseline.data(),d.out.data(),d.out.size()*sizeof(Vertex)));
+    offsets[1]=4;
+    assert(emit(0,3)==0 && reads>before);
+    offsets[1]=0;
+    m.Verts[1].x=900;
+    assert(emit(0,3)==8);
+    auto changed=d.out;
+    assert(emit(0)==8 && !std::memcmp(changed.data(),d.out.data(),d.out.size()*sizeof(Vertex)));
+    m.Wedges[2].U=17;
+    assert(emit(0,5)==8 && d.out.front().uv[0]==(17.f*.534f)*.003f);
+    assert(emit(f.size()+1,5)==0);
+    // Exercise eviction and both the cache and serial paths.
+    f[8].Indices[0]=2;
+    f[8].material=7;
+    f[16].material=7;
+    for(unsigned key=10;key<=40;++key) {
+        assert(emit(0,key)==2000);
+        before=reads;
+        assert(emit(0,key)==2000 && reads==before);
+    }
+    assert(emit(0,10)==2000 && reads>before);
+    d.fail=true;
+    assert(emit(0,10)==0 && !available);
     // Three independent partitions reproduce serial payload exactly.
     for(std::size_t count: {1u,2u,3u,127u,384u,767u,768u,769u,2000u}) {
         std::vector<NerfStream::PreparedVertex> input(count*3);

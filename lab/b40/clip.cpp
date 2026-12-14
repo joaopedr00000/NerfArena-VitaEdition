@@ -27,6 +27,8 @@ int VitaConfigInt(const char*,int v){return v;}
 void LogMessage(const std::string&){}
 #define VITA_LAP_START
 #define VITA_LAP(x)
+#include "NerfClipOptions.h"
+struct BspVert { int Vertex,Side; };
 struct BspClipper {
     Matrix WorldToProjection;
     vec4 PortalPlane,VitaStripLeft,VitaStripRight;
@@ -49,7 +51,7 @@ struct BspClipper {
             fills.push_back((y<<16)+(l<<8)+r);
         return VitaBits.Fill(y,l,r);
     }
-    bool VitaCheckPolygon(const vec3*,uint32_t,bool);
+    bool VitaCheckPolygon(const vec3*,uint32_t,bool,const BspVert*);
     bool Original(const vec3*,uint32_t,bool);
 };
 #include "OldPolygon.h"
@@ -93,7 +95,15 @@ int main(){
             v[j]={x+r*std::cos(a),y+r*std::sin(a),z+.2f*std::sin(a)};
         }
         bool solid=i%3!=0;
-        bool expected=ref.Original(v,n,solid),actual=now.VitaCheckPolygon(v,n,solid);
+        vec3 scattered[65]{};
+        BspVert order[32];
+        for(int k=0;k<n;++k) {
+            order[k]={64-2*k,-1};
+            scattered[order[k].Vertex]=v[k];
+        }
+        const bool direct=(i%4)!=0;
+        bool expected=ref.Original(v,n,solid);
+        bool actual=now.VitaCheckPolygon(direct?scattered:v,n,solid,direct?order:nullptr);
         assert(actual==expected && ref.numTris==now.numTris);
         assert(ref.VitaBits.bits==now.VitaBits.bits && ref.fills==now.fills);
     }

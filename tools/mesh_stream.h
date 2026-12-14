@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <cstring>
 #include <cstddef>
 #include <type_traits>
 #include <cstdint>
@@ -12,6 +13,44 @@
 namespace NerfStream {
 struct PreparedVertex { std::uint16_t index; std::uint8_t u, v; };
 static_assert(sizeof(PreparedVertex)==4);
+// The engine thread owns the pool. Worker reads finish before Emit returns.
+// Only UV bytes and indices of immutable loaded geometry survive a frame.
+// Never retain model pointers, animation offsets, transforms or GPU buffers.
+struct Topology {
+    struct Entry {
+        std::uint32_t id;
+        std::size_t first, faces, offset, count, highest;
+    };
+    static constexpr std::size_t capacity=24576;
+    PreparedVertex data[capacity*3];
+    Entry slots[256]{};
+    std::size_t used=0;
+
+    Entry& slot(std::uint32_t id,std::size_t first) {
+        return slots[((id*2654435761u)^(std::uint32_t(first)*2246822519u))>>24];
+    }
+    const PreparedVertex* find(std::uint32_t id,std::size_t first,std::size_t faces,
+                               std::size_t limit,std::size_t& count) {
+        const auto& e=slot(id,first);
+        if (!id || e.id!=id || e.first!=first || e.faces!=faces || e.highest>=limit)
+            return nullptr;
+        count=e.count;
+        return data+e.offset*3;
+    }
+    void store(std::uint32_t id,std::size_t first,std::size_t faces,
+               const PreparedVertex* src,std::size_t count,std::size_t highest) {
+        if (!id || count>capacity) return;
+        if (used+count>capacity) {
+            for (auto& e:slots) e.id=0;
+            used=0;
+        }
+        std::memcpy(data+used*3,src,count*3*sizeof(*src));
+        slot(id,first)={id,first,faces,used,count,highest};
+        used+=count;
+    }
+};
+inline Topology topology{};
+
 // Each partition owns distinct output vertices. No engine callbacks, texture
 // lookups, GL operations, allocation, or mutable UObject reads on workers.
 template<class Vertex,class Mesh>
@@ -52,16 +91,19 @@ inline Range Partition(std::size_t total,unsigned part) {
 template<class Faces, class Matches, class Read, class Device, class Scene, class Info, class Mesh>
 inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, Read read,
                         Device* device, Scene* frame, Info& info, unsigned flags,
-                        const Mesh& mesh, const int* offsets, float us, float vs, bool& available) {
-    if (!available || offsets[0] < 0 || offsets[1] < 0 || faces.size() - first < 4) return 0;
+                        const Mesh& mesh, const int* offsets, float us, float vs, bool& available, std::uint32_t id=0) {
+    if (!available || first>=faces.size() || offsets[0] < 0 || offsets[1] < 0 || faces.size() - first < 4) return 0;
     const std::size_t last = std::max(offsets[0], offsets[1]);
     const std::size_t limit = std::min(mesh.Verts.size(), mesh.Normals.size());
     if (last >= limit) return 0;
     const std::size_t maxCount = std::min<std::size_t>(faces.size() - first, 2000);
     // Fixed upper bound: 6000 vertices, less than 24 KiB on ARM, engine stack only.
-    PreparedVertex prepared[6000];
-    std::size_t count = 0;
-    for (; count < maxCount; ++count) {
+    PreparedVertex scratch[6000];
+    std::size_t count=0, highest=0;
+    const auto* prepared=id ? topology.find(id,first,faces.size(),limit-last,count) : nullptr;
+    if (!prepared) {
+      bool complete=true;
+      for (; count < maxCount; ++count) {
         const auto& face = faces[first + count];
         if (!matches(face)) break;
         int k = 0;
@@ -70,11 +112,21 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
             const std::size_t index=read(face,k,u,v);
             // Wider remaps stay on the validated single-face path.
             if(index>=limit-last || index>UINT16_MAX) break;
-            prepared[count*3+k]={std::uint16_t(index),u,v};
+            highest=std::max(highest,index);
+            scratch[count*3+k]={std::uint16_t(index),u,v};
         }
-        if (k != 3) break;
+        if (k != 3) { complete=false; break; }
+      }
+      if (count<4) return 0;
+      if (id && complete) topology.store(id,first,faces.size(),scratch,count,highest);
+      prepared=scratch;
     }
-    if (count < 4) return 0;
+#ifdef __vita__
+    else {
+        ++NerfMeshWork::stats.topologyHits;
+        NerfMeshWork::stats.topologyTris+=count;
+    }
+#endif
     float um = 0, vm = 0;
     auto* out = device->NerfGpuReserve(frame, info, flags, unsigned(count), um, vm);
     if (!out) {

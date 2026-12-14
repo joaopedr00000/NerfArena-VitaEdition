@@ -66,7 +66,16 @@ def main():
             "const size_t first=batchVerts.size();\n    batchVerts.resize(first+6);", "\n}")
     subprocess.run([compile_test("tiles")], cwd=out, check=True, timeout=30)
 
-    extract(engine / "Packages/Engine/Actors/UActor_Phys.cpp", "HostTick49.h",
+    actors = engine / "Packages/Engine/Actors"
+    physics = actors / "UActor_Phys.cpp"
+    extract(physics, "HostGround.h", "bool UActor::TryStepToGround(",
+            "void UActor::RecomputeVelocityFromDisplacement(")
+    extract(physics, "HostFloorGate.h", "if (groundAccepted)", "vec3 actuallyMoved = delta")
+    ground = compile_test("ground51")
+    for gate in ("0", "1"):
+        subprocess.run([ground], cwd=out, check=True, timeout=30, env=dict(env, GROUND_TEST=gate))
+    extract(actors / "UActor.cpp", "HostIdleGate.h", "if (!timerFirst &&", "NerfTick50::Measure")
+    extract(physics, "HostTick49.h",
             "for (float timeLeft = elapsed;", "\n}")
     extract(engine / "Packages/Engine/Resources/Mesh/UMesh.h", "HostSeq49.h",
             "MeshAnimSeq* GetSequence(", "Array<vec3> Verts;")
@@ -80,6 +89,7 @@ def main():
     (out / "OldPolygon.h").write_text(original.replace(start, "bool BspClipper::Original("))
     extract(vita / "VitaClipperPolygon.h", "NewPolygon.h", start, end)
     subprocess.run([compile_test("clip")], cwd=out, check=True, timeout=60)
+    subprocess.run([compile_test("../../tools/test_mesh_stream")], cwd=out, check=True, timeout=60)
     subprocess.run([compile_test("../../tools/test_scene")], cwd=out, check=True, timeout=60)
     subprocess.run([compile_test("../../tools/test_stability")], cwd=out, check=True, timeout=60)
 

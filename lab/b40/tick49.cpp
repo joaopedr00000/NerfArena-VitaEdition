@@ -3,11 +3,12 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <cstdint>
 #include <vector>
 enum Modes { PHYS_None, PHYS_Walking, PHYS_Falling, PHYS_Swimming, PHYS_Flying,
     PHYS_Rotating, PHYS_Projectile, PHYS_Rolling, PHYS_Interpolating, PHYS_MovingBrush,
     PHYS_Spider, PHYS_Trailer };
-struct Engine { struct { int ue1Version; } LaunchInfo; } data, *engine=&data;
+struct Engine { struct { int ue1Version; bool IsKnowWonder(){return false;} } LaunchInfo; } data, *engine=&data;
 struct Actor {
     int mode=0, pending=0, action=0;
     bool deleted=false;
@@ -33,6 +34,13 @@ struct Actor {
     void TickSpider(float){assert(false);}
     void TickTrailer(float){assert(false);}
     void run(float elapsed) {
+        bool timerFirst=false;
+        #include "HostIdleGate.h"
+        {
+            substeps(elapsed);
+        }
+    }
+    void substeps(float elapsed) {
         #include "HostTick49.h"
     }
     void reference(float elapsed) {

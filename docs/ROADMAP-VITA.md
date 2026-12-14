@@ -1,4 +1,4 @@
-# Desempenho no PS Vita · B49
+# Desempenho no PS Vita · B51
 
 ## Referência medida
 
@@ -11,6 +11,7 @@ PM-Amateur, quatro WarBots, após aquecimento. As janelas têm 120 quadros. A m�
 | B46 9828b40 | 2.160 | 36,02 | 450 (20,83%) | 2 | 280,50 ms |
 | B47 d43c34c | 24.120 | 43,09 | 1.843 (7,64%) | 2 | 186,80 ms |
 | B48 1bbd0fa | 21.360 | 38,69 | 3.668 (17,17%) | 1 | 184,46 ms |
+| B49 11a3f94 | 4.080 | 42,04 | 399 (9,78%) | 0 | 76,46 ms |
 
 A B44 ativou a recuperação e ficou sem o shader de malhas e a thread GL. A B45 usou ambos, com CPU a 500 MHz e GPU a 222 MHz. A diferença inclui essa mudança de perfil. A pior janela da B45 ficou em 29,37 FPS. Houve 25 quadros acima de 50 ms e três picos de pelo menos 100 ms fora da partida.
 
@@ -40,7 +41,7 @@ Nas primeiras e últimas 45 janelas, a simulação passou de 4,50 para 11,77 ms,
 - Na inicialização, após instalar o perfil, examinar somente arquivos regulares na raiz de ux0:data/nerfvita. Remover logs antigos reconhecidos, inclusive cópias numeradas, perfis render-BNN.cfg anteriores à B49 e seus temporários .cfg.new. Isso inclui perfis antigos editados manualmente. Para guardá-los, copiar ou renomear antes da primeira execução. A opção cleanup_old_versions=0 no render-B49.cfg desliga a rotina. O registro CLEANUP informa contagem, bytes e erros.
 - Preservar o log corrente e o anterior da B49, versões futuras, saves, conteúdo do jogo, dumps e marcadores de recuperação B28 ainda usados. Uma falha na enumeração cancela a limpeza. O benefício esperado é espaço livre, sem ganho de FPS atribuído à limpeza.
 
-## Quanto precisa melhorar
+## Orçamento histórico da B48
 
 A referência é 25,84 ms por quadro. Para 50 FPS faltam 5,84 ms (22,6% do intervalo), para 55 faltam 7,66 ms (29,6%) e para 60 faltam 9,18 ms (35,5%). Estes percentuais medem tempo de quadro, não pontos de utilização da CPU.
 
@@ -53,14 +54,42 @@ A referência é 25,84 ms por quadro. Para 50 FPS faltam 5,84 ms (22,6% do inter
 
 O cálculo subtrai a fração de tick_us de total_us em cada janela e mantém os demais tempos constantes. Ele não prevê o ganho real da B49. Mesmo eliminando hipoteticamente toda a simulação, sobrariam 18,46 ms. Para 60 FPS será necessário reduzir também o desenho.
 
+## B49 e B50 no console
+
+Na B49, a pior janela ficou em 26,76 FPS. Dos 4.080 quadros, 37 passaram de 50 ms. A média de 23,79 ms inclui 17,12 ms de desenho e 4,74 ms de simulação. Dentro do desenho, o HUD consumiu 7,51 ms e a visibilidade 4,22 ms. O envio de malhas processou 5.045.839 triângulos. Para 50 e 60 FPS, essa amostra precisaria economizar respectivamente 3,79 e 7,12 ms por quadro.
+
+O log da B50, commit 03f0156, termina aos 8,12 s do mapa. O analisador descarta as duas janelas de aquecimento após a chegada dos quatro bots. Restam zero janelas de combate. A leitura de 8 s durante a carga do mapa fica fora da comparação.
+
+| Últimos 120 quadros da B50, ainda em aquecimento | Valor |
+| --- | ---: |
+| Média | 54,41 FPS |
+| P95 / P99 | 21,37 / 28,73 ms |
+| Desenho | 11,72 ms |
+| Visibilidade / HUD, incluídos no desenho | 4,79 / 3,47 ms |
+| Simulação | 3,98 ms |
+| Espera pela fila GL | 0,017 ms |
+| Espera pelo limitador | 1,12 ms |
+
+No quadro 599 houve 264 chamadas de física e 50 atores com física ativa na amostra. O custo na thread principal justifica revisar o despacho de física e a preparação de desenho. A espera GL mede a fila, sem informar a ocupação interna da GPU. A B50 reutiliza projeções e rotações e registra MATRIX_CACHE e TICK_BREAKDOWN. Os tempos de eventos aninhados podem se sobrepor.
+
+## B51 experimental
+
+A etapa tools/b51.py modifica as fontes fixadas da SurrealEngine durante a preparação do VPK. Mantém resolução, frequência de decisão dos bots, regras de colisão e limite de 60 FPS.
+
+| Opção em render-B51.cfg | Efeito com valor 1 |
+| --- | --- |
+| ground_single_trace | Em movimentos comuns até um piso válido, usa o mesmo resultado para testar a inclinação e executar o passo. Mantém a sequência de contatos e o caminho anterior para objetos especiais. |
+| bsp_indexed | Lê os vértices do mapa pelos índices originais na visibilidade serial e paralela. Preserva a cópia ordenada em portais, espelhos e polígonos fora do limite. |
+| mesh_topology | Reaproveita índices e UVs de modelos carregados. Reserva 288 KiB para dados e 256 entradas de controle. Revalida os limites de cada pose. |
+| light_pack_neon | Converte quatro pixels de iluminação por vez no ARM e usa a conversão escalar para a sobra. |
+
+As quatro opções vêm ligadas. Para comparar, alterar uma por vez para 0 e reiniciar. Desligar o reuso de índices não libera a reserva estática. Desde a B50, cleanup_old_versions=0 preserva arquivos anteriores. O valor 1 ativa a limpeza, inclusive de perfis antigos personalizados.
+
+A engine também evita o despacho vazio de física quando não há contato pendente e usa argumentos na pilha nas chamadas de desenho e de atualização do console. PLAYER_COST registra tempos acumulados do jogador e ground_reuses por 120 quadros. MESH_WORK registra topology_hits e topology_tris.
+
 ## Próximas etapas
 
-1. **Validar B49.** Alternar B48 e B49 em PM-Amateur, quatro WarBots, clocks e rota iguais. Fazer três partidas de dez minutos por versão. Guardar configuração e log. Executar `python3 lab/frame_budget.py nerf-B49.log --fps 60`. Comparar os primeiros e últimos 5.400 quadros, P95, P99, janelas abaixo de 30 FPS e contagens acima de 33,33 e 50 ms. Conferir trajetos, contatos, animações e respostas dos bots.
-2. **Recuperar os mínimos.** Cruzar TICK_SAMPLE com SLOW_COST e a evolução do heap. Se aumentarem as chamadas, acompanhar criação e destruição de atores. Se crescer o custo individual, medir scripts e física das classes identificadas. Primeiro alvo abaixo de 1% dos quadros acima de 33,33 ms, depois zero quedas sustentadas abaixo de 30 FPS.
-3. **Dividir o trabalho de desenho.** Medir preparação dos modelos do HUD (3,23 ms de Canvas.DrawActor já incluídos nos 7,53 ms) e visibilidade BSP. Testar lotes de trabalho independente nos auxiliares, mantendo a ordem de submissão. Aceitar apenas mudanças que melhorem P95 e P99, com imagem equivalente e sem crescer a espera GL.
-4. **Critério proposto para P2P.** Antes de implementar, repetir o teste em três mapas. Buscar pelo menos 50 FPS em 95% das janelas e P95 local até 18 ms, deixando 2 ms de margem até 20 ms. Medir 60 FPS sustentados separadamente com 1.800 quadros consecutivos dentro de 16.667 µs.
-5. **Protótipo futuro.** Começar com dois Vitas em rede local, um anfitrião autoritativo, pacotes de diferenças a 10–20 Hz e interpolação independente do desenho. Comparar tempo do anfitrião e cliente, perda, latência e correções de posição. Se ultrapassar a margem, reduzir dados por atualização e priorizar objetos próximos antes de avaliar conexão pela internet ou retransmissão. Nenhum transporte de rede foi ativado na B49.
-
-
-## B50 — continuação
-Base B49 11a3f949e0a034b02140f868e03159559d1a21e1. Sem novo log físico B49. Cache de quatro projeções com chave de bits FX/FY/FOV e flags de matriz; view e flush originais continuam. Reuso de rotação do ator nas duas matrizes. TICK_BREAKDOWN separa custo inclusivo de animação, evento Tick, state, física e timer na amostra B49; chamadas aninhadas podem se sobrepor. MATRIX_CACHE informa acertos e misses por janela de log. Opções projection_cache=0, mesh_rotation_reuse=0, tick_breakdown=0 para comparações. Preservar logs e perfis antigos por padrão (cleanup_old_versions=0); limpeza ainda opt-in. Nenhum ganho de FPS alegado. Sem mudanças de qualidade, bots, AI, resolução, clocks ou política B49 de iluminação.
+1. **Comparar B50 e B51.** Gravar pelo menos dois minutos de combate após o aquecimento em PM-Amateur com quatro WarBots, mesmos clocks, rota e perfil. Usar `python3 lab/frame_budget.py nerf-B51.log --fps 60` e repetir com a B50. Conferir rampas, degraus, plataformas, animações, portais, iluminação e HUD. Repetir três vezes antes de atribuir ganhos à build.
+2. **Reduzir quedas.** Comparar P95 e P99, pior janela e quadros acima de 33,33 e 50 ms. Buscar menos de 1% acima de 33,33 ms e eliminar quedas sustentadas abaixo de 30 FPS. Cruzar PLAYER_COST, TICK_BREAKDOWN, SLOW_COST e MESH_WORK com o custo de visibilidade e HUD.
+3. **Medir a margem para 60 FPS.** O limitador espera no mínimo 16.667 µs entre inícios de quadro. Separar atrasos do agendador com pace_us e contar estouros de trabalho com work_over_16667. Verificar também a fluidez de apresentação no console. Buscar 1.800 quadros seguidos com trabalho dentro do orçamento e verificar a taxa efetivamente entregue.
+4. **Avaliar P2P depois da estabilidade.** Repetir em três mapas. Buscar pelo menos 50 FPS em 95% das janelas e P95 local até 18 ms. Só então medir o custo de dois Vitas em rede local com um anfitrião autoritativo, atualizações a 10–20 Hz e interpolação. A B51 mantém a rede desligada.

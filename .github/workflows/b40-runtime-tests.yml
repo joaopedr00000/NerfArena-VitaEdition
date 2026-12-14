@@ -1,7 +1,7 @@
-name: B50 - runtime regression tests
+name: B51 - runtime regression tests
 on:
   push:
-    branches: [experimental/b50-hotpath-profile]
+    branches: [experimental/b51-engine]
     paths: ['tools/**', 'lab/b40/**', 'lab/frame_budget.py', '.github/workflows/b40-runtime-tests.yml']
   workflow_dispatch:
 permissions:
