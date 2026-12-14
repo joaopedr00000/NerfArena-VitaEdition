@@ -1,4 +1,4 @@
-# Desempenho no PS Vita · B48
+# Desempenho no PS Vita · B49
 
 ## Referência medida
 
@@ -10,50 +10,53 @@ PM-Amateur, quatro WarBots, após aquecimento. As janelas têm 120 quadros. A m�
 | B45 122e95f | 8.520 | 45,72 | 367 (4,31%) | 0 | 84,87 ms |
 | B46 9828b40 | 2.160 | 36,02 | 450 (20,83%) | 2 | 280,50 ms |
 | B47 d43c34c | 24.120 | 43,09 | 1.843 (7,64%) | 2 | 186,80 ms |
+| B48 1bbd0fa | 21.360 | 38,69 | 3.668 (17,17%) | 1 | 184,46 ms |
 
 A B44 ativou a recuperação e ficou sem o shader de malhas e a thread GL. A B45 usou ambos, com CPU a 500 MHz e GPU a 222 MHz. A diferença inclui essa mudança de perfil. A pior janela da B45 ficou em 29,37 FPS. Houve 25 quadros acima de 50 ms e três picos de pelo menos 100 ms fora da partida.
 
 Em 113 dos 367 quadros lentos, reconstruir iluminação levou pelo menos 5 ms. Em 77, a navegação passou de 6 ms. Os grupos podem se sobrepor. Na janela encerrada no quadro 3240, a iluminação chegou a 54,33 ms em um quadro. Na janela 5760 houve 59 atrasos mesmo com pouca atividade de iluminação.
 
-## Onde a B47 perdeu tempo
+## Diagnóstico da B48
 
-O log nerf-B47-1 cobre 201 janelas de combate consecutivas de 120 quadros, encerradas nos quadros 600 a 24600. CPU a 500 MHz, GPU a 222 MHz. O percurso e a duração diferem entre versões. A B47 teve 116 quadros acima de 50 ms. O intervalo médio foi 23,21 ms.
+No log nerf-B48-1, os quadros 1921 a 23280 formam 178 janelas consecutivas. A CPU operou a 500 MHz e a GPU a 222 MHz. A thread principal esteve ativa em 97,23% do intervalo medido, cada auxiliar em cerca de 2,81% e a thread GL em 8,43%. A espera pela fila gráfica foi de 0,013 ms por quadro. O indício principal é saturação da thread da engine. Os tempos de GL não medem a utilização interna da GPU.
 
-A thread principal acumulou 95,74% do tempo de parede nos relatórios B19 CPU correspondentes, as duas auxiliares cerca de 3,1% cada e a thread GL 10,84%. A espera média da engine pela fila gráfica foi 0,013 ms. O gargalo observado está na CPU. A ocupação da GPU não é medida diretamente. Nenhum lote de malha atingiu 768 triângulos, e o [LAB08](B44-LAB08.md) registrou pior resultado com 128. Manter 768 até comparar a mesma cena com outra divisão de trabalho.
-
-| Etapa | Média por quadro | Ocorrências em 1.843 quadros lentos |
+| Tempo médio por quadro | B47 | B48 |
 | --- | ---: | ---: |
-| HUD, incluindo 3,26 ms de Canvas.DrawActor | 7,61 ms | 1.306 com pelo menos 8 ms |
-| Visibilidade BSP | 4,01 ms | 1.304 com pelo menos 5 ms |
-| Atores da cena | 1,97 ms | 857 com pelo menos 5 ms |
-| Simulação, incluindo navegação | 4,62 ms | 759 com pelo menos 8 ms |
-| Navegação | 0,43 ms | 518 com pelo menos 6 ms |
+| Simulação | 4,62 ms | 7,38 ms |
+| Navegação dentro da simulação | 0,43 ms | 0,43 ms |
+| Desenho | 16,41 ms | 16,53 ms |
+| HUD dentro do desenho | 7,61 ms | 7,53 ms |
+| Visibilidade dentro do desenho | 4,01 ms | 4,10 ms |
 
-As ocorrências se sobrepõem. O desenho completo levou 16,41 ms em média. A pior janela, quadros 17521 a 17640, ficou em 23,99 FPS. Atores consumiram 10,14 ms, HUD 8,50 ms e visibilidade 7,03 ms por quadro. A CPU processou 65.200 triângulos em 5.495 lotes nessa janela. Os 113 quadros lentos tiveram pelo menos 5 ms em atores.
+A simulação levou pelo menos 8 ms em 2.920 dos 3.668 quadros lentos. Visibilidade, HUD e navegação atingiram seus limiares em 2.854, 2.512 e 525 deles. As contagens se sobrepõem. Houve 231 quadros acima de 50 ms. No pior quadro, 22803, a simulação levou 155,23 ms, a leitura de arquivos levou 22,21 ms e não houve navegação registrada.
 
-## B48 e próximos testes
+Nas primeiras e últimas 45 janelas, a simulação passou de 4,50 para 11,77 ms, o desenho de 14,97 para 16,64 ms e a navegação de 0,35 para 0,45 ms. O percurso varia. A B48 não distingue se o aumento veio do número de atores, dos scripts ou da física. A pior janela terminou no quadro 22440 com 24,03 FPS, 15,66 ms de simulação e 24,20 ms de desenho.
 
-1. **Combate com vários atores.** A B48 combina iluminação e preparação dos vértices em uma passagem, elimina o cálculo de neblina que o caminho Gouraud do Vita não consome e reutiliza a matriz de reflexão por passagem. O limite de lote passa de 12 para 32 triângulos. Repetir com `cpu_face_limit=12` e `32` em `ux0:data/nerfvita/render-B48.cfg`. Conferir transparências, reflexos, animações e a relação entre cpu_groups e cpu_tris.
-2. **Interface e visibilidade.** A B48 escreve os retângulos diretamente no lote, reutiliza os dados da página da fonte e corta linhas finais já ocluídas. Conferir texto, espelhos e portais. Em quadros acima de 33,33 ms, SLOW_COST agora conta Canvas.DrawActor, pós-renderização e superfícies opacas a partir de 4 ms cada, além de espera GL a partir de 1 ms. Cruzar os contadores por janela.
-3. **Picos isolados.** No quadro 2539, reconstruir iluminação consumiu 133,30 de 166,45 ms. Medir separadamente a primeira construção e os recálculos antes de antecipar carregamentos. No 23713, a simulação levou 156,18 de 186,80 ms, com 26,55 ms de leitura e nenhuma navegação registrada. Instrumentar scripts, criação de atores e recursos carregados nesse trecho. O restante ainda não foi isolado.
-4. **Validar os mínimos.** Alternar B47 e B48 em PM-Amateur com quatro bots, três rodadas por versão, mesmo trajeto, 20 s de aquecimento e 90 s de combate. Comparar janelas, P95, P99 e piores quadros. Primeiro buscar menos de 1% acima de 33,33 ms e zero acima de 50 ms. Confirmar depois zero acima de 33,33 ms e testar memória por 30 minutos com mudanças de mapa.
-5. **60 FPS e multiplayer.** Reduzir a média em mais 6,54 ms e sustentar 1.800 quadros consecutivos até 16.667 µs em três mapas. Repetir com resolução reduzida em teste separado para estimar a sensibilidade à carga gráfica. Depois comparar partidas locais com anfitrião e clientes de dois a quatro jogadores.
+## Alterações da B49
 
-Guardar `ux0:data/nerfvita/nerf-B48.log` e a configuração de cada rodada. Executar `python3 lab/frame_budget.py nerf-B48.log --fps 60`. A B48 aguarda medição no console.
+- Reutilizar a descrição dos parâmetros de chamadas nativas e evitar nova validação do mesmo evento Tick. Manter a verificação de estado, exclusão e início da partida. Assinaturas fora do padrão conservam a varredura original.
+- Encerrar subpassos físicos vazios só quando não há física nem contato pendente aplicável. Preservar a espera por fim de animação, interpolação e temporizadores. Reaproveitar o índice da última sequência enquanto o nome coincidir. Manter frequência, dificuldade, percepção, rotas e decisões dos bots.
+- Registrar TICK_SAMPLE a cada 120 quadros com chamadas, atores com física ativa e a classe da chamada individual mais demorada. É uma amostra, não o custo acumulado da classe. Usar tick_sample_every=0 para medir sem a instrumentação.
+- Na inicialização, após instalar o perfil, examinar somente arquivos regulares na raiz de ux0:data/nerfvita. Remover logs antigos reconhecidos, inclusive cópias numeradas, perfis render-BNN.cfg anteriores à B49 e seus temporários .cfg.new. Isso inclui perfis antigos editados manualmente. Para guardá-los, copiar ou renomear antes da primeira execução. A opção cleanup_old_versions=0 no render-B49.cfg desliga a rotina. O registro CLEANUP informa contagem, bytes e erros.
+- Preservar o log corrente e o anterior da B49, versões futuras, saves, conteúdo do jogo, dumps e marcadores de recuperação B28 ainda usados. Uma falha na enumeração cancela a limpeza. O benefício esperado é espaço livre, sem ganho de FPS atribuído à limpeza.
 
-## Diagnóstico da B46 e teste da B47
+## Quanto precisa melhorar
 
-O tempo médio de simulação subiu de 4,16 para 8,11 ms e o desenho de 14,89 para 17,73 ms. A amostra da B46 é mais curta e o percurso não foi controlado. O quadro 1808 gastou 225,47 ms lendo 3.333.973 bytes. Já o quadro 2647 durou 111,65 ms sem leitura, com 75,79 ms de desenho e 19,90 ms em navegação.
+A referência é 25,84 ms por quadro. Para 50 FPS faltam 5,84 ms (22,6% do intervalo), para 55 faltam 7,66 ms (29,6%) e para 60 faltam 9,18 ms (35,5%). Estes percentuais medem tempo de quadro, não pontos de utilização da CPU.
 
-Dos 450 quadros acima de 33,33 ms, 375 tiveram visibilidade de pelo menos 5 ms, 232 tiveram HUD de pelo menos 8 ms e 50 gastaram pelo menos 5 ms reconstruindo iluminação. Os grupos se sobrepõem.
+| Redução hipotética na simulação | Economia média | FPS teórico | Janelas com pelo menos 50 FPS |
+| --- | ---: | ---: | ---: |
+| 0% | 0 ms | 38,69 | 44 de 178 |
+| 10% | 0,74 ms | 39,83 | 48 de 178 |
+| 20% | 1,48 ms | 41,04 | 53 de 178 |
+| 30% | 2,21 ms | 42,32 | 57 de 178 |
 
-- A B47 evita que acessos dispersos durante simulação, áudio ou desenho puxem automaticamente pacotes inteiros acima de 128 KiB. Leituras explícitas grandes continuam permitidas. Conferir o contador `gameplay_skipped` e procurar sequências de leituras menores que ainda causem atrasos.
-- O recorte da cena principal identifica durante a projeção quais planos iniciais podem ser ignorados. Testar a mesma câmera perto de paredes, portais e espelhos. O caminho sem cache de pontos dispensa a montagem da lista auxiliar de índices.
-- Em `SLOW_COST`, `slow_tick` conta quadros acima de 33,33 ms com simulação de pelo menos 8 ms. Se persistirem, separar custo de scripts, movimentação e colisão dos bots. Medir também o HUD e investigar o segundo pico com os mesmos modelos visíveis.
+O cálculo subtrai a fração de tick_us de total_us em cada janela e mantém os demais tempos constantes. Ele não prevê o ganho real da B49. Mesmo eliminando hipoteticamente toda a simulação, sobrariam 18,46 ms. Para 60 FPS será necessário reduzir também o desenho.
 
-## Controles herdados da B46
+## Próximas etapas
 
-- A previsão usa o custo anterior de atualizar o mesmo mapa de luz com luzes dinâmicas. Depois de gastar 0,5 ms no quadro, pode adiar a atualização se a soma prevista passar de 3,5 ms. A primeira construção e objetos móveis ficam fora da previsão. Os prazos da B45 continuam valendo. Verificar se há atraso visível das luzes em combate.
-- Os limites espaciais dos blocos de iluminação podem ser reutilizados enquanto os pontos originais forem válidos. Cada bloco armazenado custa 24 bytes por até 128 pontos, além da estrutura do cache. A substituição dos pontos invalida os limites.
-- A preparação das malhas usa endereços calculados por lote e evita ler duas vezes o mesmo quadro da animação. Conferir modelos em primeiro plano, troca de itens e animações.
-- O registro SLOW_COST conta adiamentos antecipados e reutilizações de limites. Nos quadros acima de 33,33 ms também conta atores e visibilidade a partir de 5 ms cada, HUD a partir de 8 ms e navegação a partir de 6 ms. Os contadores não são exclusivos.
+1. **Validar B49.** Alternar B48 e B49 em PM-Amateur, quatro WarBots, clocks e rota iguais. Fazer três partidas de dez minutos por versão. Guardar configuração e log. Executar `python3 lab/frame_budget.py nerf-B49.log --fps 60`. Comparar os primeiros e últimos 5.400 quadros, P95, P99, janelas abaixo de 30 FPS e contagens acima de 33,33 e 50 ms. Conferir trajetos, contatos, animações e respostas dos bots.
+2. **Recuperar os mínimos.** Cruzar TICK_SAMPLE com SLOW_COST e a evolução do heap. Se aumentarem as chamadas, acompanhar criação e destruição de atores. Se crescer o custo individual, medir scripts e física das classes identificadas. Primeiro alvo abaixo de 1% dos quadros acima de 33,33 ms, depois zero quedas sustentadas abaixo de 30 FPS.
+3. **Dividir o trabalho de desenho.** Medir preparação dos modelos do HUD (3,23 ms de Canvas.DrawActor já incluídos nos 7,53 ms) e visibilidade BSP. Testar lotes de trabalho independente nos auxiliares, mantendo a ordem de submissão. Aceitar apenas mudanças que melhorem P95 e P99, com imagem equivalente e sem crescer a espera GL.
+4. **Critério proposto para P2P.** Antes de implementar, repetir o teste em três mapas. Buscar pelo menos 50 FPS em 95% das janelas e P95 local até 18 ms, deixando 2 ms de margem até 20 ms. Medir 60 FPS sustentados separadamente com 1.800 quadros consecutivos dentro de 16.667 µs.
+5. **Protótipo futuro.** Começar com dois Vitas em rede local, um anfitrião autoritativo, pacotes de diferenças a 10–20 Hz e interpolação independente do desenho. Comparar tempo do anfitrião e cliente, perda, latência e correções de posição. Se ultrapassar a margem, reduzir dados por atualização e priorizar objetos próximos antes de avaliar conexão pela internet ou retransmissão. Nenhum transporte de rede foi ativado na B49.

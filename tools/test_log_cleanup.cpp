@@ -11,5 +11,9 @@ int main() {
         assert(!NerfOldLog("menu-B"+std::to_string(v)+".log",v));
         assert(!NerfOldLog("menu-B"+std::to_string(v+1)+".log",v));
     }
+    for(auto n:{"render-B48.cfg","render-B01.cfg.new","nerf-B48-1.log","nerf-B48-prev.log"})
+        assert(NerfObsolete(n,49));
+    for(auto n:{"render-B49.cfg","render-B50.cfg.new","render-B48.cfg.bak","render.cfg","render-B0.cfg","render-B0000048.cfg","../render-B2.cfg","save-B1.sav","gpu-B28-trial.pending","workload-B28.pending","nerf-B49.log","nerf-B49-prev.log"})
+        assert(!NerfObsolete(n,49));
     std::cout<<"Log-name checks passed\n";
 }

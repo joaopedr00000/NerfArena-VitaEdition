@@ -32,3 +32,23 @@ inline bool NerfOldLog(std::string_view name, unsigned current)
     }
     return false;
 }
+
+// Only versioned render profiles and their unfinished installation files.
+// B28 recovery markers are still used by later builds.
+inline bool NerfOldProfile(std::string_view name, unsigned current)
+{
+    if (name.substr(0,8)!="render-B") return false;
+    name.remove_prefix(8);
+    unsigned version=0, digits=0;
+    while (!name.empty() && name.front()>='0' && name.front()<='9') {
+        if (++digits>6) return false;
+        version=version*10+unsigned(name.front()-'0');
+        name.remove_prefix(1);
+    }
+    return version && version<current && (name==".cfg" || name==".cfg.new");
+}
+
+inline bool NerfObsolete(std::string_view name, unsigned current)
+{
+    return NerfOldLog(name,current) || NerfOldProfile(name,current);
+}

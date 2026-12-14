@@ -64,6 +64,11 @@ void compare(const Properties& props, int supplied, unsigned none)
     assert(plan.firstCopy == (firstCopy < 0 ? count : firstCopy));
     Value args[8]{};
     for (int i = 0; i < supplied; ++i) args[i] = argument(i);
+    Value native[8]{};
+    std::vector<Value> input(args,args+supplied);
+    assert(plan.BindNative(native,input,props)==result);
+    for (int i=0;i<count;++i)
+        assert(native[i].type==expected[i].type && native[i].index==expected[i].index);
     int made = supplied;
     plan.FinishOperator(args, made, props);
     assert(made == count);

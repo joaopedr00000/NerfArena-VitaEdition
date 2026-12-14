@@ -47,6 +47,23 @@ struct NerfVmDispatch
         return plan;
     }
 
+    // Native frame slots are already constructed. Keep omitted arguments
+    // distinct from explicitly supplied None for required out parameters.
+    template<class Value, class Args, class Properties>
+    int BindNative(Value* dst, const Args& args, const Properties& properties) const
+    {
+        const int inputs=result>=0 ? result : count;
+        using Type=decltype(dst[0].GetType());
+        for (int i=0;i<inputs;++i) {
+            if (std::size_t(i)>=args.size()) dst[i]=Value::NothingValue();
+            else if ((requiredOut & (1u<<i)) && args[i].GetType()==Type::Nothing)
+                dst[i]=Value::DefaultValue(properties[i]);
+            else dst[i]=args[i];
+        }
+        if (result>=0) dst[result]=Value::PropertyValue(properties[result]);
+        return result;
+    }
+
     // Called after evaluating the supplied args in order. As in VitaFastEval,
     // a supplied None for a required out parameter gets a temporary, whereas
     // a missing trailing argument stays Nothing. 'made' drives the RAII guard.

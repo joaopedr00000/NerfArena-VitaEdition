@@ -60,6 +60,7 @@ python3 "$ROOT/tools/b45.py" "$WORK/flipendo"
 python3 "$ROOT/tools/b46.py" "$WORK/flipendo"
 python3 "$ROOT/tools/b47.py" "$WORK/flipendo"
 python3 "$ROOT/tools/b48.py" "$WORK/flipendo"
+python3 "$ROOT/tools/b49.py" "$WORK/flipendo"
 
 # Replace upstream branding with the user-provided Nerf artwork.
 python3 "$ROOT/tools/make_nerf_livearea.py" "$ROOT/assets/livearea" "$WORK/flipendo/vita/sce_sys"
