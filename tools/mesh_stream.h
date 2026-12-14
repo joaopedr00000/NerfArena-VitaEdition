@@ -179,8 +179,18 @@ inline std::size_t Emit(const Faces& faces, std::size_t first, Matches matches, 
 #else
       constexpr bool indexed=true;
 #endif
-      if (id && complete) topology.store(id,first,faces.size(),scratch,count,highest,indexed);
       prepared=scratch;
+      if (id && complete) {
+          topology.store(id,first,faces.size(),scratch,count,highest,indexed);
+          // Use a newly validated indexed run on its very first draw.
+          const auto* fresh=topology.find(id,first,faces.size(),limit-last,count);
+          if(fresh) {
+              prepared=fresh;
+              const auto& entry=topology.slot(id,first);
+              unique=entry.unique;
+              if(unique)elements=topology.indices+entry.offset*3;
+          }
+      }
     }
 #ifdef __vita__
     else {

@@ -126,7 +126,7 @@ int main(){
     assert(emit(0,10)==2000 && reads>before);
     f[100].material=3;
     for(int j=0;j<100;++j)f[j].material=7;
-    assert(emit(0,102)==100 && d.indices.empty());
+    assert(emit(0)==100 && d.indices.empty());
     auto full=d.out;
     assert(emit(0,102)==100 && d.indices.size()==300 && d.out.size()==3);
     for(size_t j=0;j<full.size();++j)
@@ -135,7 +135,7 @@ int main(){
     m.Wedges.push_back({2,33,41});
     f[1].Indices[0]=3;
     offsets[1]=3;
-    assert(emit(0,103)==100 && d.indices.empty());
+    assert(emit(0)==100 && d.indices.empty());
     full=d.out;
     assert(emit(0,103)==100 && d.out.size()==4 && d.indices[0]!=d.indices[3]);
     for(size_t j=0;j<full.size();++j)

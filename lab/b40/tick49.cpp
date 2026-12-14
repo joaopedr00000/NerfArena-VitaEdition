@@ -13,6 +13,8 @@ struct Actor {
     int mode=0, pending=0, action=0;
     bool deleted=false;
     std::vector<float> trace;
+    bool coarse=false;
+    bool NerfCoarseWalk56(){return coarse;}
     bool bDeleteMe() { return deleted; }
     int Physics() {return mode;}
     int PendingTouch() {return pending;}
@@ -66,6 +68,8 @@ int main(){
         b.reference(ms*.001f);
         assert(a.trace==b.trace && a.mode==b.mode && a.pending==b.pending && a.deleted==b.deleted);
     }
+    Actor bot{PHYS_Walking,0,0};bot.coarse=true;bot.substeps(.06f);
+    assert(bot.trace.size()==4 && bot.trace[0]==.06f && bot.trace[1]==.03f);
     Mesh mesh;
     assert(!mesh.GetSequence(5));
     for(int i=0;i<200;++i) {
