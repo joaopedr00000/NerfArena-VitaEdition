@@ -28,6 +28,16 @@ def main(root):
     # serial. Existing scheduler pins workers to USER_1/2 and joins before
     # returning stack contexts. Enable its guarded independent queues.
     edit(v/"VitaJobs.h",'VitaConfigInt("native_lanes",0)','VitaConfigInt("native_lanes",1)')
+    # A nested route may enter while the dedicated lane is occupied but
+    # asyncActive is false. Treat that as busy, not a failed submission.
+    p=e/"Packages/Engine/Actors/Pawn/UPawn_Path.cpp"
+    s=once(p.read_text(),'VitaConfigInt("inventory_worker_min_edges",768)','VitaConfigInt("inventory_worker_min_edges",512)')
+    s=once(s,"if(!worker)++NerfRouteStage::stats.workerOff;","const bool routeBusy=VitaJobs::asyncActive || (VitaJobs::NativeLanes() && !VitaJobs::LaneFree(VitaJobs::RouteLane));\n        if(!worker)++NerfRouteStage::stats.workerOff;")
+    s=once(s,"else if(VitaJobs::asyncActive)++NerfRouteStage::stats.busy;","else if(routeBusy)++NerfRouteStage::stats.busy;")
+    s=once(s,"if(worker && edges.size()>=minimum && !VitaJobs::asyncActive){","if(worker && edges.size()>=minimum && !routeBusy){")
+    p.write_text(s)
+    edit(e/"Collision/TopLevel/TraceTest.cpp",'VitaConfigInt("collision_job_min_us",100)','VitaConfigInt("collision_job_min_us",65)')
+
 
     # Up to 30ms only for grounded non-player pawns without pending touches.
     # Re-evaluate before each substep; jumping, falling, movers and players
