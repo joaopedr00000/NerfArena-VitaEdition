@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 namespace NerfCombat58 {
+inline constexpr unsigned LaneMask(unsigned index,unsigned count){return index<count/2?1u:2u;}
 struct Budget {
     unsigned attempts=0,limit;
     uint64_t begin,limitUs;

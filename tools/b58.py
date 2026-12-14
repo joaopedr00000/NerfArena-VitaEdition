@@ -37,7 +37,7 @@ def main(root):
     const bool limitBot58=!bIsPlayer() && engine->LaunchInfo.IsNerfArenaBlast();
     NerfCombat58::Budget endpoint58(limitBot58?limit58:0,limitBot58?budget58:0,NerfFrameMetrics::Now());
     ++NerfCombat58::stats.scans;""")
-    body=once(body,"if (!ActorReachable(navPoint))","""if (!endpoint58.allow(unsigned(endPointsFound),NerfFrameMetrics::Now()))continue;
+    body=once(body,"if (!ActorReachable(navPoint))","""if (!endpoint58.allow(unsigned(endPointsFound),endPointsFound?NerfFrameMetrics::Now():0))continue;
             if (!ActorReachable(navPoint))""")
     body=once(body,"return endPointsFound > 0;","""NerfCombat58::stats.attempts+=endpoint58.attempts;
     NerfCombat58::stats.limited+=endpoint58.stopped;
@@ -61,12 +61,13 @@ def main(root):
     worker=once(worker,"        };\n","        }\n")
     s=s[:a]+s[b:]
     s=once(s,"    void Prepare(){",worker+"""
-    void Finish58(){
-        if(!pending58)return;
+    void Finish58(unsigned mask=3){
+        const unsigned join=pending58&mask;
+        if(!join)return;
         const auto start=NerfFrameMetrics::Now();
-        if(pending58&1)VitaJobs::FinishLane(VitaJobs::WorldLane);
-        if(pending58&2)VitaJobs::FinishLane(VitaJobs::RouteLane);
-        pending58=0;
+        if(join&1)VitaJobs::FinishLane(VitaJobs::WorldLane);
+        if(join&2)VitaJobs::FinishLane(VitaJobs::RouteLane);
+        pending58&=~join;
         NerfCombat58::stats.joinUs+=NerfFrameMetrics::Now()-start;
     }
     void Prepare(){""")
@@ -83,7 +84,7 @@ def main(root):
         }else VitaJobs::Run(Work58,this,3);""")
     s=once(s,"const auto* s=active;","auto* s=active;")
     s=once(s,"if(r.valid && SamePoint(r.to,to)){","""if(!SamePoint(r.to,to))continue;
-        s->Finish58();
+        s->Finish58(NerfCombat58::LaneMask(i,s->count));
         if(r.valid){""")
     p.write_text(s)
 

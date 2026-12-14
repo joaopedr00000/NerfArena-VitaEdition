@@ -3,6 +3,11 @@
 #include <cstdio>
 int main(){
     using NerfCombat58::Budget;
+    for(unsigned count=8;count<=16;++count){
+        unsigned first=0,second=0;
+        for(unsigned i=0;i<count;++i){if(NerfCombat58::LaneMask(i,count)==1)++first;else ++second;}
+        assert(first==count/2&&first+second==count);
+    }
     Budget b(16,3500,1000);
     for(unsigned i=0;i<20;++i)assert(b.allow(0,10000));
     assert(!b.allow(1,10000));assert(!b.allow(0,10000));
