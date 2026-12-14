@@ -4,9 +4,60 @@ import sys
 from cortex_a9 import once
 
 
+def tune_sweeps(collision, work):
+    p = collision / "BottomLevel/TraceAABBModel.cpp"
+    s = p.read_text()
+    # Standalone host oracle for exact comparisons, never compiled into the VPK.
+    (work / "b43-sweep.cpp").write_text(s)
+    a = s.index("// Grab the hull planes")
+    b = s.index("// Retain only numeric planes", a)
+    s = s[:a]+"""// Check in the original order and stop fetching planes as soon
+                // as this hull is ruled out. Only surviving hulls need bevels.
+                planes.clear();
+                bool rejected=false;
+                for (int i=0;i<hullPlanesCount;++i) {
+                    const int32_t index=hullIndexList[i];
+                    const auto& source=Model->Nodes[index & ~0x40000000];
+                    dvec4 plane(source.PlaneX,source.PlaneY,source.PlaneZ,source.PlaneW);
+                    if (index & 0x40000000) plane=-plane;
+                    if (!cursor.ClipPlane(plane)) {
+                        rejected=true;
+                        break;
+                    }
+                    planes.push_back(plane);
+                }
+
+                """+s[b:]
+    s = once(s, "// One pop may enqueue two children.", """// Leaves have no child plane to classify.
+            if (node->Front<0 && node->Back<0) continue;
+            // One pop may enqueue two children.""")
+    s = once(s, "int startSide=side(origin),endSide=side(target);",
+             """const int startSide=side(origin);
+            // An overlapping start already visits both sides. A sole child
+            // on the start side is also unconditional.
+            const bool needEnd=(startSide>0 && node->Front>=0) ||
+                               (startSide<0 && node->Back>=0);
+            const int endSide=needEnd ? side(target) : startSide;""")
+    p.write_text(s)
+    p = collision / "TopLevel/TraceTest.cpp"
+    s = once(p.read_text(), "// Sort by closest hit and only include the first hit for each actor",
+             """// Empty and single-hit movement probes need neither a second
+    // hit list nor any ordering or duplicate suppression.
+    if (hits.empty()) return hits;
+    if (hits.end()-hits.begin()==1) {
+        auto& hit=*hits.begin();
+        tmax -= margin;
+        hit.Fraction=(float)(std::max(hit.Fraction-margin,0.0f)/tmax);
+        return hits;
+    }
+    // Sort by closest hit and only include the first hit for each actor""")
+    p.write_text(s)
+
+
 def main(root):
     vita = root / "vita"
     render = root / "src/engine/SurrealEngine/Render"
+    tune_sweeps(render.parent / "Collision", root.parent)
     for name in ("vita_main.cpp", "VitaConfig.h", "VitaRenderDevice.cpp", "NerfSessionLog.h"):
         p = vita / name
         text = p.read_text()

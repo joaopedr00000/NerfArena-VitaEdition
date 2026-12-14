@@ -13,7 +13,8 @@ int main() {
             assert(p.want() == bool(i%2));
             assert(p.finish(p.want(),i==3 ? 100000. : p.want()?time:1000.) == (i+1==2*p.pairs));
         }
-        for (unsigned i=0;i<p.hold;++i) {
+        assert(p.holdFrames==(time>1150. ? 2*p.hold : p.hold));
+        for (unsigned i=0;i<p.holdFrames;++i) {
             assert(p.want()==(time<880.));
             p.finish(p.want(),1);
         }
@@ -21,6 +22,13 @@ int main() {
         p.finish(false,0);
         p.finish(false,0);
         assert(!p.want() && p.step==2*p.pairs);
+    }
+    WalkPolicy repeated;
+    for (unsigned multiplier : {2u,4u,8u,8u,1u}) {
+        for (unsigned j=0;j<2*repeated.pairs;++j)
+            repeated.finish(repeated.want(),repeated.want()?(multiplier==1?500.:1500.):1000.);
+        assert(repeated.holdFrames==multiplier*repeated.hold);
+        for (unsigned j=0;j<repeated.holdFrames;++j) repeated.finish(repeated.want(),1);
     }
     struct Point { float x,y,z; };
     std::mt19937 rng(4127);

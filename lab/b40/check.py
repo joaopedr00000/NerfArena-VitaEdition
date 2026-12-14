@@ -47,6 +47,13 @@ def main():
                           engine / "Collision/BottomLevel/TraceAABBModel.cpp")
     subprocess.run([sweeps], check=True, cwd=out, timeout=60)
 
+    records = []
+    for kernel in (root / "work/b43-sweep.cpp", engine / "Collision/BottomLevel/TraceAABBModel.cpp"):
+        exe = compile_test("compare_sweep", "-I", engine, "-I", engine / "Collision/BottomLevel", kernel)
+        records.append(subprocess.check_output([exe], cwd=out, timeout=60))
+    assert records[0] == records[1]
+    print("12000 exact B43/B44 sweep transcripts matched")
+
     extract(engine / "Packages/Engine/Actors/Pawn/UPawn_Path.cpp", "HostRoutes.h",
             "namespace {\nstruct NerfInventoryRoutes", "UObject* UPawn::FindBestInventoryPath")
     stage = (vita / "NerfRouteStage.h").read_text()

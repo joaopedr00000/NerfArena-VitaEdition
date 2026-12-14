@@ -12,18 +12,19 @@ namespace NerfScene {
 struct WalkPolicy {
     static constexpr unsigned pairs = 12, hold = 360;
     std::array<double,pairs> serial{}, parallel{};
-    unsigned step = 0;
+    unsigned step = 0, holdFrames = hold;
     bool chosen = false;
     double serialMedian = 0, parallelMedian = 0;
     bool want() const { return step < 2*pairs ? (step & 1u) != 0 : chosen; }
     bool finish(bool ran, double us) {
         if (step >= 2*pairs) {
             if (chosen && !ran) chosen = false;
-            if (++step == 2*pairs + hold) step = 0;
+            if (++step == 2*pairs + holdFrames) step = 0;
             return false;
         }
         if (ran != want()) {
             chosen = false;
+            holdFrames = hold;
             step = 2*pairs;
             return false;
         }
@@ -34,6 +35,10 @@ struct WalkPolicy {
         serialMedian = (serial[pairs/2-1]+serial[pairs/2])*0.5;
         parallelMedian = (parallel[pairs/2-1]+parallel[pairs/2])*0.5;
         chosen = parallelMedian < serialMedian * 0.88;
+        // LAB08 chose serial in all 95 timed trials. Back off only on
+        // decisive losses. Map changes still reset the entire policy.
+        holdFrames = parallelMedian > serialMedian*1.15 ?
+            std::min(holdFrames*2,hold*8) : hold;
         return true;
     }
 };
