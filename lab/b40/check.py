@@ -71,6 +71,7 @@ def main():
     extract(vita / "VitaClipperPolygon.h", "NewPolygon.h", start, end)
     subprocess.run([compile_test("clip")], cwd=out, check=True, timeout=60)
     subprocess.run([compile_test("../../tools/test_scene")], cwd=out, check=True, timeout=60)
+    subprocess.run([compile_test("../../tools/test_stability")], cwd=out, check=True, timeout=60)
 
     shadow = (engine / "Light/Shadowmap.cpp").read_text()
     (out / "HostShadow.h").write_text(shadow[shadow.index("Shadowmap::Shadowmap()"):])

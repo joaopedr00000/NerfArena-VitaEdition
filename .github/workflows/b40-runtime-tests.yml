@@ -1,7 +1,7 @@
-name: B44 - runtime regression tests
+name: B45 - runtime regression tests
 on:
   push:
-    branches: [experimental/b44-lab08]
+    branches: [experimental/b45-stability]
     paths: ['tools/**', 'lab/b40/**', 'lab/frame_budget.py', '.github/workflows/b40-runtime-tests.yml']
   workflow_dispatch:
 permissions:
