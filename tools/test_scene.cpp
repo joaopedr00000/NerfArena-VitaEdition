@@ -81,7 +81,7 @@ int main() {
             assert(f.texture==&key[index/3>=17]);
         }
     };
-    for(int i=0;i<40;++i) {
+    for(int i=0;i<100;++i) {
         auto* texture=&key[i>=17];
         if(f.different(texture,i>=29)) f.flush(emit);
         auto* v=f.begin(texture,i>=29);
@@ -90,5 +90,5 @@ int main() {
     }
     f.flush(emit);
     f.flush(emit);
-    assert(index==120 && groups==4);
+    assert(index==300 && groups==5);
 }

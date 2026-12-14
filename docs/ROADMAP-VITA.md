@@ -1,4 +1,4 @@
-# Desempenho no PS Vita · B47
+# Desempenho no PS Vita · B48
 
 ## Referência medida
 
@@ -9,10 +9,37 @@ PM-Amateur, quatro WarBots, após aquecimento. As janelas têm 120 quadros. A m�
 | B44 ef536e7 | 12.000 | 35,79 | 2.693 (22,44%) | 3 | 182,97 ms |
 | B45 122e95f | 8.520 | 45,72 | 367 (4,31%) | 0 | 84,87 ms |
 | B46 9828b40 | 2.160 | 36,02 | 450 (20,83%) | 2 | 280,50 ms |
+| B47 d43c34c | 24.120 | 43,09 | 1.843 (7,64%) | 2 | 186,80 ms |
 
 A B44 ativou a recuperação e ficou sem o shader de malhas e a thread GL. A B45 usou ambos, com CPU a 500 MHz e GPU a 222 MHz. A diferença inclui essa mudança de perfil. A pior janela da B45 ficou em 29,37 FPS. Houve 25 quadros acima de 50 ms e três picos de pelo menos 100 ms fora da partida.
 
 Em 113 dos 367 quadros lentos, reconstruir iluminação levou pelo menos 5 ms. Em 77, a navegação passou de 6 ms. Os grupos podem se sobrepor. Na janela encerrada no quadro 3240, a iluminação chegou a 54,33 ms em um quadro. Na janela 5760 houve 59 atrasos mesmo com pouca atividade de iluminação.
+
+## Onde a B47 perdeu tempo
+
+O log nerf-B47-1 cobre 201 janelas de combate consecutivas de 120 quadros, encerradas nos quadros 600 a 24600. CPU a 500 MHz, GPU a 222 MHz. O percurso e a duração diferem entre versões. A B47 teve 116 quadros acima de 50 ms. O intervalo médio foi 23,21 ms.
+
+A thread principal acumulou 95,74% do tempo de parede nos relatórios B19 CPU correspondentes, as duas auxiliares cerca de 3,1% cada e a thread GL 10,84%. A espera média da engine pela fila gráfica foi 0,013 ms. O gargalo observado está na CPU. A ocupação da GPU não é medida diretamente. Nenhum lote de malha atingiu 768 triângulos, e o [LAB08](B44-LAB08.md) registrou pior resultado com 128. Manter 768 até comparar a mesma cena com outra divisão de trabalho.
+
+| Etapa | Média por quadro | Ocorrências em 1.843 quadros lentos |
+| --- | ---: | ---: |
+| HUD, incluindo 3,26 ms de Canvas.DrawActor | 7,61 ms | 1.306 com pelo menos 8 ms |
+| Visibilidade BSP | 4,01 ms | 1.304 com pelo menos 5 ms |
+| Atores da cena | 1,97 ms | 857 com pelo menos 5 ms |
+| Simulação, incluindo navegação | 4,62 ms | 759 com pelo menos 8 ms |
+| Navegação | 0,43 ms | 518 com pelo menos 6 ms |
+
+As ocorrências se sobrepõem. O desenho completo levou 16,41 ms em média. A pior janela, quadros 17521 a 17640, ficou em 23,99 FPS. Atores consumiram 10,14 ms, HUD 8,50 ms e visibilidade 7,03 ms por quadro. A CPU processou 65.200 triângulos em 5.495 lotes nessa janela. Os 113 quadros lentos tiveram pelo menos 5 ms em atores.
+
+## B48 e próximos testes
+
+1. **Combate com vários atores.** A B48 combina iluminação e preparação dos vértices em uma passagem, elimina o cálculo de neblina que o caminho Gouraud do Vita não consome e reutiliza a matriz de reflexão por passagem. O limite de lote passa de 12 para 32 triângulos. Repetir com `cpu_face_limit=12` e `32` em `ux0:data/nerfvita/render-B48.cfg`. Conferir transparências, reflexos, animações e a relação entre cpu_groups e cpu_tris.
+2. **Interface e visibilidade.** A B48 escreve os retângulos diretamente no lote, reutiliza os dados da página da fonte e corta linhas finais já ocluídas. Conferir texto, espelhos e portais. Em quadros acima de 33,33 ms, SLOW_COST agora conta Canvas.DrawActor, pós-renderização e superfícies opacas a partir de 4 ms cada, além de espera GL a partir de 1 ms. Cruzar os contadores por janela.
+3. **Picos isolados.** No quadro 2539, reconstruir iluminação consumiu 133,30 de 166,45 ms. Medir separadamente a primeira construção e os recálculos antes de antecipar carregamentos. No 23713, a simulação levou 156,18 de 186,80 ms, com 26,55 ms de leitura e nenhuma navegação registrada. Instrumentar scripts, criação de atores e recursos carregados nesse trecho. O restante ainda não foi isolado.
+4. **Validar os mínimos.** Alternar B47 e B48 em PM-Amateur com quatro bots, três rodadas por versão, mesmo trajeto, 20 s de aquecimento e 90 s de combate. Comparar janelas, P95, P99 e piores quadros. Primeiro buscar menos de 1% acima de 33,33 ms e zero acima de 50 ms. Confirmar depois zero acima de 33,33 ms e testar memória por 30 minutos com mudanças de mapa.
+5. **60 FPS e multiplayer.** Reduzir a média em mais 6,54 ms e sustentar 1.800 quadros consecutivos até 16.667 µs em três mapas. Repetir com resolução reduzida em teste separado para estimar a sensibilidade à carga gráfica. Depois comparar partidas locais com anfitrião e clientes de dois a quatro jogadores.
+
+Guardar `ux0:data/nerfvita/nerf-B48.log` e a configuração de cada rodada. Executar `python3 lab/frame_budget.py nerf-B48.log --fps 60`. A B48 aguarda medição no console.
 
 ## Diagnóstico da B46 e teste da B47
 
@@ -30,13 +57,3 @@ Dos 450 quadros acima de 33,33 ms, 375 tiveram visibilidade de pelo menos 5 ms, 
 - Os limites espaciais dos blocos de iluminação podem ser reutilizados enquanto os pontos originais forem válidos. Cada bloco armazenado custa 24 bytes por até 128 pontos, além da estrutura do cache. A substituição dos pontos invalida os limites.
 - A preparação das malhas usa endereços calculados por lote e evita ler duas vezes o mesmo quadro da animação. Conferir modelos em primeiro plano, troca de itens e animações.
 - O registro SLOW_COST conta adiamentos antecipados e reutilizações de limites. Nos quadros acima de 33,33 ms também conta atores e visibilidade a partir de 5 ms cada, HUD a partir de 8 ms e navegação a partir de 6 ms. Os contadores não são exclusivos.
-
-## Próximas etapas
-
-1. **Estabilizar 30 FPS.** Repetir o mesmo percurso e combate em PM-Amateur, com quatro bots, 20 s de aquecimento e 90 s de partida, três vezes por perfil. Alternar B46 e B47 com os mesmos clocks, resolução, shader e thread GL. Em `ux0:data/nerfvita/render-B47.cfg`, testar também `gameplay_block_reads=0` e `clip_fast_inside=0` separadamente. Ambos começam em 1. Comparar a mediana das rodadas, P95, P99, pior quadro e contagens acima de 33,33, 50 e 100 ms. Primeiro alvo abaixo de 1% acima de 33,33 ms e nenhum acima de 50 ms. Para avançar, buscar zero quadros acima de 33,33 ms nas rodadas completas.
-2. **Eliminar os picos restantes.** Cruzar SLOW_COST e STABILITY por janela. Se predominar navegação, separar busca de rota, caminhada e colisão em portas e rampas. Se predominarem atores, comparar o custo de preparar e enviar malhas. Nenhum lote atingiu o caminho paralelo na amostra da B45. Reavaliar o limite de 768 triângulos com o [protocolo LAB08](B44-LAB08.md).
-3. **Validar memória e estabilidade.** Rodar 30 minutos com trocas de mapa. Medir heap e memória gráfica, conferir cintilação e repetir com oito bots em separado. Investigar qualquer crescimento contínuo e os picos de carregamento.
-4. **Buscar 60 FPS.** A média precisa cair de 21,87 para 16,67 ms por quadro. Priorizar HUD (6,95 ms, incluindo 3,11 ms de Canvas.DrawActor) e visibilidade (3,69 ms). Medir scripts, texto e modelos separadamente. Exigir pelo menos 1.800 quadros consecutivos sem lacunas e sem ultrapassar 16.667 µs, repetir em três mapas e publicar também os resultados completos.
-5. **Multiplayer.** Medir anfitrião e cliente separadamente com dois e depois quatro participantes. Registrar tempo da simulação, latência, perda de pacotes, sincronização e custo de rede por quadro. Comparar com a partida local e verificar reconexão e mudança de mapa.
-
-Copiar `ux0:data/nerfvita/nerf-B47.log` após cada teste e guardar o commit e a configuração. Executar `python3 lab/frame_budget.py nerf-B47.log --fps 60`. O teste estrito pode falhar enquanto houver quedas. Usar os valores do relatório para acompanhar o progresso. A B47 aguarda medição no console.

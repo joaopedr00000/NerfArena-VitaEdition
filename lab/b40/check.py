@@ -62,6 +62,10 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith("RCFG_")}
     subprocess.run([routes], check=True, cwd=out, timeout=60, env=env)
 
+    extract(vita / "VitaRenderDevice.cpp", "HostTile.h",
+            "const size_t first=batchVerts.size();\n    batchVerts.resize(first+6);", "\n}")
+    subprocess.run([compile_test("tiles")], cwd=out, check=True, timeout=30)
+
     # Compare the pinned and the patched polygon rasterizers on identical input.
     original = subprocess.check_output(["git", "show", "HEAD:VitaClipperPolygon.h"],
                                        cwd=vita, text=True)
