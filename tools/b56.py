@@ -55,9 +55,13 @@ void UActor::TickPhysics(float elapsed)
         timeLeft-=step;""")
     p.write_text(s)
     p=actors/"UActor_PhysWalking.cpp"
-    s=once(p.read_text(),"for (int iteration = 0; timeLeft > 0.0f && iteration < 5; iteration++)", """static const int botIterations=std::clamp(VitaConfigInt("bot_walk_iterations",3),2,5);
-        const int iterations=(!player && engine->LaunchInfo.IsNerfArenaBlast()) ? botIterations : 5;
-        for (int iteration = 0; timeLeft > 0.0f && iteration < iterations; iteration++)""")
+    # Insert into the existing B55 loop, independent of the pinned
+    # KnowWonder iteration syntax. Keep its original upper bound.
+    s=once(p.read_text(),"NerfSweep52::Retry<UActor> retry;", """NerfSweep52::Retry<UActor> retry;
+    static const int botIterations=std::clamp(VitaConfigInt("bot_walk_iterations",3),2,5);
+    const int iterations=(!player && engine->LaunchInfo.IsNerfArenaBlast()) ? botIterations : 5;""")
+    s=once(s,"++NerfFrameMetrics::walkAttempts;", """if(iteration>=iterations) break;
+            ++NerfFrameMetrics::walkAttempts;""")
     s=once(s,"NerfFrameMetrics::walkRetries+=4-iteration;","NerfFrameMetrics::walkRetries+=iterations-1-iteration;")
     p.write_text(s)
 
