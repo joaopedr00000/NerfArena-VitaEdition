@@ -69,6 +69,11 @@ void UActor::TickPhysics(float elapsed)
     # 256KiB arenas and the two-slot ownership/WaitIdle protocol stay intact.
     p=v/"VitaGLQueue.h"
     s=once(p.read_text(),"#include <vector>",'#include <vector>\n#include "arena56.h"')
+    # Reset contains the same free loop as the destructor; replace the
+    # more specific block first to keep the single-anchor checks.
+    s=once(s,"""			for (uint8_t* p : bigBlocks)
+				std::free(p);
+			bigBlocks.clear();""","            bigBlocks.Reset();")
     s=once(s,"""			for (uint8_t* p : bigBlocks)
 				std::free(p);""","")
     s=once(s,"""				uint8_t* p = (uint8_t*)std::malloc(bytes);
@@ -76,9 +81,6 @@ void UActor::TickPhysics(float elapsed)
 					throw std::bad_alloc();
 				bigBlocks.push_back(p);
 				return p;""","""                return bigBlocks.Alloc(bytes);""")
-    s=once(s,"""			for (uint8_t* p : bigBlocks)
-				std::free(p);
-			bigBlocks.clear();""","            bigBlocks.Reset();")
     s=once(s,"std::vector<uint8_t*> bigBlocks;","NerfArena56::Large bigBlocks;")
     p.write_text(s)
     print("B56: independent collision/route lanes; bounded bot walking; retained GL arena; indexed first draw.")
