@@ -56,7 +56,7 @@ def main(root):
     s=once(s,"player->Trace(target,normal,target,eye,true,vec3(0.f));","const vec3 traceEnd=target;\n                player->Trace(target,normal,traceEnd,eye,true,vec3(0.f));")
     p.write_text(s)
     p=actors/"UActor_PhysProjectile.cpp"
-    s=once(p.read_text(),'#include "UActor.h"','#include "UActor.h"\n#include "VitaConfig.h"\n#include "NerfSessionLog.h"')
+    s=once(p.read_text(),'#include "UActor.h"','#include "UActor.h"\n#include "Packages/Core/UClass.h"\n#include "VitaConfig.h"\n#include "NerfSessionLog.h"')
     s=once(s,"if (dot(Velocity(), Velocity()) > maxSpeed * maxSpeed)","if ((!engine->LaunchInfo.IsNerfArenaBlast() || maxSpeed>0.f) && dot(Velocity(), Velocity()) > maxSpeed * maxSpeed)")
     s=once(s,"CollisionHit hit = TryMove(Velocity() * elapsed);","""CollisionHit hit = TryMove(Velocity() * elapsed);
     if (bDeleteMe() || bJustTeleported())return;
