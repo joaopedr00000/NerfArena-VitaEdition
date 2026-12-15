@@ -10,15 +10,15 @@ int UTcpLink::BindPort(int port,bool next){
  if(handle<0)handle=NerfPC61::open(SCE_NET_SOCK_STREAM);
  if(handle<0)return 0;
  int p=NerfPC61::bind(handle,port,next);if(p<0)return 0;
- LocalIP.Port=sceNetHtons(uint16_t(p));Port()=p;return p;
+ LocalIP.Port=p;Port()=p;LinkState()=1;return p;
 }
 bool UTcpLink::Listen(){return false;}
 bool UTcpLink::Open(const IpAddr& addr){
- if(phase61!=0)return false;
+ if(phase61!=0||addr.Port<=0||addr.Port>65535)return false;
  if(handle<0)handle=NerfPC61::open(SCE_NET_SOCK_STREAM);if(handle<0)return false;
- auto a=address(addr.Addr,addr.Port);int r=sceNetConnect(handle,sa(a),sizeof(a));
+ auto a=address(addr.Addr,sceNetHtons(uint16_t(addr.Port)));int r=sceNetConnect(handle,sa(a),sizeof(a));
  if(r<0&&!pending(r)){LastError=r;Close();return false;}
- RemoteAddr()=addr;phase61=r==0?2:1;opened61=false;deadline61=now()+20000000ULL;
+ RemoteAddr()=addr;phase61=r==0?2:1;LinkState()=3;opened61=false;deadline61=now()+20000000ULL;
  NerfSessionLog::Write("PC61","TCP connecting "+IpAddrToString(addr),true);return true;
 }
 bool UTcpLink::Close(){

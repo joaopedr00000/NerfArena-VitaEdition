@@ -4,7 +4,7 @@ import sys,shutil
 from cortex_a9 import once,edit
 def main(root):
     v=root/"vita";e=root/"src/engine/SurrealEngine";ip=e/"Packages/IpDrv"
-    for name in ("pc61_net.h","pc61_framing.h"):
+    for name in ("pc61_net.h","pc61_framing.h","pc61_validate.h"):
         shutil.copyfile(Path(__file__).with_name(name),v/name)
     for name in ("UTcpLink","UUdpLink"):
         shutil.copyfile(Path(__file__).with_name(name+"61.cpp"),ip/(name+".cpp"))
@@ -27,12 +27,17 @@ def main(root):
     Thread=std::thread([this,Domain](){
         uint32_t addr=0;bool ok=NerfPC61::resolve(Domain,addr);
         std::lock_guard<std::mutex> guard(Mutex);
-        ResolvedAddr.Addr=addr;ResolvedAddr.Port=sceNetHtons(7777);
+        ResolvedAddr.Addr=addr;ResolvedAddr.Port=7777;
         ResolveStatus=ok?2:3;
         NerfSessionLog::Write("PC61",std::string("DNS ")+(ok?"ok ":"failed ")+Domain,true);
     });
 }
 """+s[end:]
+    s=s.replace("std::to_string(ntohs(Arg.Port))","std::to_string(Arg.Port)").replace("Addr.Port = htons(7777);","Addr.Port = 7777;").replace("Addr.Port = htons(std::atoi(Str.substr(portStart + 1).c_str()));","Addr.Port = std::atoi(Str.substr(portStart + 1).c_str());").replace("Addr.Port != 0 && Addr.Port != 0xffff","Addr.Port > 0 && Addr.Port <= 65535")
+    p.write_text(s)
+    p=e/"Native/NInternetLink.cpp"
+    s=once(p.read_text(),'#include "NInternetLink.h"','#include "NInternetLink.h"\n#include "pc61_validate.h"')
+    s=once(s,'LogUnimplemented("InternetLink.Validate");\n\tReturnValue = "";','ReturnValue = NerfPC61::validate(ValidationString, GameName);')
     p.write_text(s)
     p=e/"Engine.cpp"
     s=once(p.read_text(),'#include "Engine.h"','#include "Engine.h"\n#include "NerfSessionLog.h"') if '#include "NerfSessionLog.h"' not in p.read_text() else p.read_text()
