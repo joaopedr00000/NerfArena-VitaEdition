@@ -49,9 +49,9 @@ struct Runtime{
         if(role=="off"||role.empty())return;
         if((role!="host"&&role!="join")||!parseKey(secret,key)){log("invalid config: mode or 32-hex key");return;}
         host=role=="host";
+        sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
         peer.sin_len=sizeof(peer);peer.sin_family=SCE_NET_AF_INET;peer.sin_port=sceNetHtons(uint16_t(port));
         if(!host){if(sceNetInetPton(SCE_NET_AF_INET,ip.c_str(),&peer.sin_addr)!=1){log("invalid peer IPv4");return;}hasPeer=true;}
-        sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
         fd=sceNetSocket("nerfpeer60",SCE_NET_AF_INET,SCE_NET_SOCK_DGRAM,0);
         if(fd<0){
             SceNetInitParam param{memory.data(),int(memory.size()),0};
