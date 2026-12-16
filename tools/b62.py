@@ -19,6 +19,16 @@ def main(root):
     p=e/"Engine.cpp"
     s=p.read_text()
     s=once(s,'#include "Engine.h"','#include "Engine.h"\n#include "ai62.h"')
+    s=once(s,"std::string options = url.GetOptions();",'''std::string options = url.GetOptions();
+        if(LaunchInfo.IsNerfArenaBlast() && url.Host.empty() &&
+           LevelPackage->GetPackageName().ToString().rfind("PM-",0)==0 &&
+           GameInfo && GameInfo->IsA("DeathMatchGame")){
+            const int requested=std::clamp(VitaConfigInt("offline_bots",16),-1,16);
+            if(requested>=0){
+                LevelInfo->URL.AddOrReplaceOption("Bots="+std::to_string(requested));
+                options=LevelInfo->URL.GetOptions();
+            }
+        }''')
     anchor='if(LevelPackage->GetPackageName().ToString()=="PM-Amateur") {'
     s=once(s,anchor,'''if(LaunchInfo.IsNerfArenaBlast() && url.Host.empty() &&
            LevelPackage->GetPackageName().ToString().rfind("PM-",0)==0 &&
@@ -50,21 +60,22 @@ def main(root):
     # Keep guard against fake travel. Explicit feedback through original
     # player ClientMessage where available, rather than silently doing nothing.
     s=once(s,'LogMessage("PC multiplayer connection is not implemented in this build.");','''LogMessage("PC multiplayer connection is not implemented in this build.");
-        if(viewport && viewport->Actor()){
+        if(viewport && viewport->Actor() && FindEventFunction(viewport->Actor(),NameString("ClientMessage"))){
             CallEvent(viewport->Actor(),NameString("ClientMessage"),{ExpressionValue::StringValue("PC game connection unavailable: UE1 replication not implemented.")});
         }''')
     p.write_text(s)
     # Exact WarBots scope, never alter player input or other games.
     p=pawn/"UPawn.h"
     s=once(p.read_text(),'#include "Packages/Engine/Actors/UActor.h"','#include "Packages/Engine/Actors/UActor.h"\n#include "ai62.h"')
-    s=once(s,"bool TickMoveTo(const vec3& target);","bool TickMoveTo(const vec3& target);\n    bool NerfBot62();\n    NerfAI62::Stuck stuck62;\n    float moveDelta62=0.f;")
+    s=once(s,"bool TickMoveTo(const vec3& target);","bool TickMoveTo(const vec3& target);\n    bool NerfBot62();\n    NerfAI62::Stuck stuck62;\n    float moveDelta62=0.f;\n    int botClass62=-1;")
     p.write_text(s)
     p=pawn/"UPawn_AI.cpp"
     s=once(p.read_text(),'#include "UPawn.h"','#include "UPawn.h"\n#include "VitaConfig.h"')
     s=once(s,"bool UPawn::TickMoveTo(const vec3& target)\n{",'''bool UPawn::NerfBot62(){
     static const bool enabled=VitaConfigInt("bot_native_ai",1)!=0;
-    return enabled && engine->LaunchInfo.IsNerfArenaBlast() &&
-        UObject::GetUClassFullName(this).ToString().rfind("WarBots.",0)==0;
+    if(!enabled || !engine->LaunchInfo.IsNerfArenaBlast())return false;
+    if(botClass62<0)botClass62=UObject::GetUClassFullName(this).ToString().rfind("WarBots.",0)==0?1:0;
+    return botClass62==1;
 }
 bool UPawn::TickMoveTo(const vec3& target)
 {
