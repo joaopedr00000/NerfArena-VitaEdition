@@ -81,8 +81,8 @@ def main(root):
     s=once(p.read_text(),'#include "Packages/Engine/Actors/UActor.h"','#include "Packages/Engine/Actors/UActor.h"\n#include "ai62.h"')
     s=once(s,"bool TickMoveTo(const vec3& target);","bool TickMoveTo(const vec3& target);\n    bool NerfBot62();\n    NerfAI62::Stuck stuck62;\n    float moveDelta62=0.f;\n    int botClass62=-1;")
     p.write_text(s)
-    p=pawn/"UPawn_AI.cpp"
-    s=once(p.read_text(),'#include "UPawn.h"','#include "UPawn.h"\n#include "VitaConfig.h"')
+    p=pawn/"UPawn_Tick.cpp"
+    s=once(p.read_text(),'#include "UPawn.h"','#include "UPawn.h"\n#include "VitaConfig.h"\n#include "Packages/Core/UClass.h"')
     s=once(s,"bool UPawn::TickMoveTo(const vec3& target)\n{",'''bool UPawn::NerfBot62(){
     static const bool enabled=VitaConfigInt("bot_native_ai",1)!=0;
     if(!enabled || !engine->LaunchInfo.IsNerfArenaBlast())return false;
