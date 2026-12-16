@@ -1,7 +1,7 @@
-name: B62 - runtime regression tests
+name: B64 - runtime regression tests
 on:
   push:
-    branches: [experimental/b62-arena]
+    branches: [experimental/b64-light-logs]
     paths: ['tools/**', 'lab/b40/**', 'lab/frame_budget.py', '.github/workflows/b40-runtime-tests.yml']
   workflow_dispatch:
 permissions:

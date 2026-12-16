@@ -15,5 +15,8 @@ int main() {
         assert(NerfObsolete(n,49));
     for(auto n:{"render-B49.cfg","render-B50.cfg.new","render-B48.cfg.bak","render.cfg","render-B0.cfg","render-B0000048.cfg","../render-B2.cfg","save-B1.sav","gpu-B28-trial.pending","workload-B28.pending","nerf-B49.log","nerf-B49-prev.log"})
         assert(!NerfObsolete(n,49));
+    assert(NerfOldLog("nerf-B63.log",64));
+    assert(!NerfOldLog("render-B63.cfg",64));
+    assert(!NerfOldLog("nerf-B64-prev.log",64));
     std::cout<<"Log-name checks passed\n";
 }
