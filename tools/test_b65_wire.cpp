@@ -21,5 +21,15 @@ int main(){
     assert(labAddress(0xc0a80101));assert(!labAddress(0xac200001));
     assert(!labAddress(0x08080808));assert(!labAddress(0x7f000001));
     uint8_t b[]={0,15,255};assert(hex(b,3)=="000fff");
+    Endpoint e;
+    assert(endpoint("192.168.1.4",e)&&e.host=="192.168.1.4"&&e.port==7777);
+    assert(endpoint("unreal://192.168.1.4:7778/PM-Amateur.nrf",e)&&e.port==7778);
+    assert(endpoint("lan-server:7777?Name=Player1",e)&&e.host=="lan-server");
+    assert(!endpoint("PM-Amateur.nrf?Game=NerfI.DeathMatchGame",e));
+    assert(!endpoint("192.168.1.999",e));assert(!endpoint("192.168.1.4:65536",e));
+    assert(!endpoint("192.168.1.4:0",e));assert(!endpoint("192.168.1.4:abc",e));
+    assert(listenOption("PM-Amateur.nrf?Game=NerfI.DeathMatchGame?Difficulty=1?GameSpeed=1.000000?Listen"));
+    assert(listenOption("Map?LISTEN?Name=Test"));
+    assert(!listenOption("Map?Name=Listen"));assert(!listenOption("Map?Listening=1"));
     puts("B65 bounded bit archive, truncation, private endpoint and hex tests passed");
 }
