@@ -17,6 +17,8 @@ struct Key {
             h=(h^word)*16777619u;
             h^=h>>16;
         }
+        // Default 4096 entries form 1024 sets. Keep modulo for custom sizes.
+        if((buckets & (buckets-1))==0)return h & (buckets-1);
         return h%buckets;
     }
     bool operator==(const Key& k) const {

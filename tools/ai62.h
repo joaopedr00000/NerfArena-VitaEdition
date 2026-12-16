@@ -6,13 +6,18 @@
 namespace NerfAI62 {
 template<class T,unsigned N> struct Nearest {
  struct Entry {T node{};float dist=0;};
- std::array<Entry,N> nodes{};unsigned count=0;
+ std::array<Entry,N> nodes{};
+ unsigned count=0;
+ const unsigned limit;
+ explicit Nearest(unsigned requested=N):limit(std::min(requested,N)){}
  void add(T node,float dist){
   if(!std::isfinite(dist)||dist<0)return;
-  unsigned i=0;while(i<count&&nodes[i].dist<=dist)++i;
-  if(i==N)return;
-  if(count<N)++count;
-  for(unsigned j=count-1;j>i;--j)nodes[j]=nodes[j-1];
+  // Only the first 'limit' entries can reach ActorReachable. Earlier ties win.
+  if(!limit || (count==limit && dist>=nodes[count-1].dist))return;
+  unsigned i=count;
+  if(count<limit)++count;
+  else --i;
+  while(i && nodes[i-1].dist>dist){nodes[i]=nodes[i-1];--i;}
   nodes[i]={node,dist};
  }
 };

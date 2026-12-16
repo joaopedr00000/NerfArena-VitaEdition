@@ -1,4 +1,4 @@
-"""B62: original scripts plus native nearest-seed AI, 16-bot offline test and slide exit."""
+"""B63: original scripts plus native nearest-seed AI, 16-bot offline test and slide exit."""
 from pathlib import Path
 import sys,shutil
 from cortex_a9 import once,edit
@@ -9,9 +9,9 @@ def main(root):
     for name in ("vita_main.cpp","VitaConfig.h","VitaRenderDevice.cpp","NerfSessionLog.h"):
         p=v/name;s=p.read_text()
         if "B61" not in s:raise RuntimeError(name)
-        p.write_text(s.replace("B61-PCBrowser","B62-Arena").replace("B61","B62"))
-    edit(v/"vita_main.cpp","NerfObsolete(item.d_name,61)","NerfObsolete(item.d_name,62)")
-    edit(v/"CMakeLists.txt",'"00.61"','"00.62"')
+        p.write_text(s.replace("B61-PCBrowser","B63-CPU").replace("B61","B63"))
+    edit(v/"vita_main.cpp","NerfObsolete(item.d_name,61)","NerfObsolete(item.d_name,63)")
+    edit(v/"CMakeLists.txt",'"00.61"','"00.63"')
     with (v/"render.cfg").open("a") as f:
         f.write("\noffline_bots=16\nbot_native_ai=1\nslide_exit=1\n")
     # Keep the original menu and InitGame. Apply only to actual DeathMatchGame
@@ -40,7 +40,7 @@ def main(root):
 '''+tail[insert:]
         s=s[:load]+tail
     else:
-        print("B62: InitGame call variant; retain post-InitGame InitialBots property override")
+        print("B63: InitGame call variant; retain post-InitGame InitialBots property override")
     anchor='if(LevelPackage->GetPackageName().ToString()=="PM-Amateur") {'
     s=once(s,anchor,'''if(LaunchInfo.IsNerfArenaBlast() && url.Host.empty() &&
            LevelPackage->GetPackageName().ToString().rfind("PM-",0)==0 &&
@@ -59,7 +59,7 @@ def main(root):
             unsigned count=0,alive=0;
             for(auto* a:Level->Actors)if(a && !a->bDeleteMe()){
                 auto* b=UObject::TryCast<UPawn>(a);
-                if(b && UObject::GetUClassFullName(b).ToString().rfind("WarBots.",0)==0){++count;alive+=b->Health()>0;}
+                if(b && b->IsWarBot63()){++count;alive+=b->Health()>0;}
             }
             NerfAI62::bots=alive;
             NerfSessionLog::Write("AI62","[CPU-bound candidate] bots="+std::to_string(count)+
@@ -79,13 +79,15 @@ def main(root):
     # Exact WarBots scope, never alter player input or other games.
     p=pawn/"UPawn.h"
     s=once(p.read_text(),'#include "Packages/Engine/Actors/UActor.h"','#include "Packages/Engine/Actors/UActor.h"\n#include "ai62.h"')
-    s=once(s,"bool TickMoveTo(const vec3& target);","bool TickMoveTo(const vec3& target);\n    bool NerfBot62();\n    NerfAI62::Stuck stuck62;\n    float moveDelta62=0.f;\n    int botClass62=-1;")
+    s=once(s,"bool TickMoveTo(const vec3& target);","bool TickMoveTo(const vec3& target);\n    bool NerfBot62();\n    bool IsWarBot63();\n    NerfAI62::Stuck stuck62;\n    float moveDelta62=0.f;\n    int botClass62=-1;")
     p.write_text(s)
     p=pawn/"UPawn_Tick.cpp"
     s=once(p.read_text(),'#include "UPawn.h"','#include "UPawn.h"\n#include "VitaConfig.h"\n#include "Packages/Core/UClass.h"')
     s=once(s,"bool UPawn::TickMoveTo(const vec3& target)\n{",'''bool UPawn::NerfBot62(){
     static const bool enabled=VitaConfigInt("bot_native_ai",1)!=0;
-    if(!enabled || !engine->LaunchInfo.IsNerfArenaBlast())return false;
+    return enabled && engine->LaunchInfo.IsNerfArenaBlast() && IsWarBot63();
+}
+bool UPawn::IsWarBot63(){
     if(botClass62<0)botClass62=UObject::GetUClassFullName(this).ToString().rfind("WarBots.",0)==0?1:0;
     return botClass62==1;
 }
@@ -116,17 +118,18 @@ bool UPawn::TickMoveTo(const vec3& target)
     s=once(s,anchor,anchor+'''
     if(NerfBot62() && Physics()==PHYS_Walking && ActorBase()==Level() && !PendingTouch()){
         ++NerfAI62::scans;
-        NerfAI62::Nearest<UNavigationPoint*,24> candidates;
+        NerfAI62::Nearest<UNavigationPoint*,20> candidates(NerfAI62::attempts(NerfAI62::bots));
+        const auto origin=Location();
         const bool isPlayer=bIsPlayer();
         unsigned traversed=0;
         for(auto* n=Level()->NavigationPointList();n && traversed<8192;n=n->nextNavigationPoint(),++traversed){
-            n->bEndPoint()=false;
+            if(n->bEndPoint())n->bEndPoint()=false;
             if(n->bPlayerOnly()&&!isPlayer)continue;
-            const vec3 d=n->Location()-Location();const float distance=dot(d,d);
+            const vec3 d=n->Location()-origin;const float distance=dot(d,d);
             if(distance<=1000.f*1000.f)candidates.add(n,distance);
         }
         unsigned found=0;
-        for(unsigned i=0;i<candidates.count && i<NerfAI62::attempts(NerfAI62::bots) &&
+        for(unsigned i=0;i<candidates.count &&
             found<NerfAI62::seeds(NerfAI62::bots);++i){
             auto* n=candidates.nodes[i].node;
             ++NerfAI62::traces;
@@ -192,5 +195,5 @@ bool UPawn::TickMoveTo(const vec3& target)
                             hit=TryMove(alignedDelta+slope62*.25f);
                         }''')
     p.write_text(s)
-    print("B62: offline bot population, nearest nav seeds, direct chase and stuck replan, ramp exit swept recovery; PC browser preserved.")
+    print("B63: offline bot population, nearest nav seeds, direct chase and stuck replan, ramp exit swept recovery; PC browser preserved.")
 if __name__=="__main__":main(Path(sys.argv[1]))
