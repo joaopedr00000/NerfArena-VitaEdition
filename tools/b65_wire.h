@@ -66,4 +66,55 @@ inline std::string hex(const uint8_t* p,std::size_t n) {
     for(std::size_t i=0;i<n;++i){out+=table[p[i]>>4];out+=table[p[i]&15];}
     return out;
 }
+
+// Interpret only explicit Unreal endpoints, never ordinary map filenames.
+struct Endpoint { std::string host; int port=7777; };
+inline bool endpoint(std::string raw,Endpoint& out){
+    out=Endpoint{};
+    auto first=raw.find_first_not_of(" \t");
+    if(first==std::string::npos)return false;
+    raw.erase(0,first);
+    raw.erase(raw.find_last_not_of(" \t")+1);
+    bool scheme=raw.rfind("unreal://",0)==0;
+    if(scheme)raw.erase(0,9);
+    raw=raw.substr(0,raw.find_first_of("?#/"));
+    auto colon=raw.find(':');
+    std::string host=raw.substr(0,colon);
+    if(host.empty()||host.size()>253)return false;
+    bool numeric=true;unsigned dots=0;
+    for(unsigned char c:host){
+        if(c=='.'){++dots;continue;}
+        if(c<'0'||c>'9')numeric=false;
+        if(!((c>='0'&&c<='9')||(c>='A'&&c<='Z')||(c>='a'&&c<='z')||c=='-'))return false;
+    }
+    if(!scheme&&colon==std::string::npos&&!(numeric&&dots==3))return false;
+    if(numeric){
+        unsigned groups=0,value=0,digits=0;
+        for(char c:host+"."){
+            if(c=='.'){if(!digits||value>255)return false;++groups;value=digits=0;}
+            else{if(++digits>3)return false;value=value*10+unsigned(c-'0');}
+        }
+        if(groups!=4)return false;
+    }
+    int port=7777;
+    if(colon!=std::string::npos){
+        auto tail=raw.substr(colon+1);
+        if(tail.empty()||tail.size()>5)return false;
+        port=0;for(char c:tail){if(c<'0'||c>'9')return false;port=port*10+c-'0';}
+        if(port<1||port>65535)return false;
+    }
+    out.host=host;out.port=port;return true;
+}
+inline bool listenOption(const std::string& raw){
+    std::size_t pos=raw.find('?');
+    while(pos!=std::string::npos){
+        auto end=raw.find_first_of("?#/",pos+1);
+        auto key=raw.substr(pos+1,end==std::string::npos?end:end-pos-1);
+        for(char& c:key)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
+        if(key=="listen"||key.rfind("listen=",0)==0)return true;
+        if(end==std::string::npos)break;
+        pos=raw.find('?',end);
+    }
+    return false;
+}
 }
