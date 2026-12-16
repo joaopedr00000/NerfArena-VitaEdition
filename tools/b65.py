@@ -43,13 +43,17 @@ def main(root):
 
         UnrealURL url(maparg);''')
     p.write_text(s)
-    # Keep bounds checks; provide the actual failing offsets in future logs.
-    for name in ("Packages/Core/UObject.h","Packages/Core/Properties/UProperty.h"):
-        q=root/"src/engine/SurrealEngine"/name
-        old=q.read_text()
-        token='Exception::Throw("Property offset out of bounds!");'
-        if old.count(token)!=2:raise RuntimeError(name+" unexpected bounds-check count")
-        q.write_text(old.replace(token,'Exception::Throw("Property offset out of bounds! offset="+std::to_string(offset)+" size="+std::to_string(Size));'))
+    # The Vita upstream pass already moves the hot size_t checks to a
+    # cold helper. Preserve that optimization and pass the failure context.
+    q=root/"src/engine/SurrealEngine/Packages/Core/UObject.h"
+    old=q.read_text()
+    old=once(old,'inline void PropertyOffsetOutOfBounds() { Exception::Throw("Property offset out of bounds!"); }',
+        'inline void PropertyOffsetOutOfBounds(size_t offset, size_t size) { Exception::Throw("Property offset out of bounds! offset="+std::to_string(offset)+" size="+std::to_string(size)); }')
+    call='PropertyOffsetOutOfBounds();'
+    if old.count(call)!=2:raise RuntimeError("unexpected Vita cold bounds helper calls")
+    q.write_text(old.replace(call,'PropertyOffsetOutOfBounds(offset, Size);'))
+    # Other overloads retain their existing checks. Do not assume that
+    # the pinned platform patches left the upstream literal count intact.
     for name in ("vita_main.cpp","VitaConfig.h","VitaRenderDevice.cpp","NerfSessionLog.h"):
         p=v/name;s=p.read_text()
         if "B64" not in s:raise RuntimeError(name)
