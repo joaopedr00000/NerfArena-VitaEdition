@@ -15,10 +15,43 @@ def main(root):
         'NerfSessionLog::Write("NET65","original menu requested a PC game connection",true);\n        NerfNet65::probe.start(url.Host,url.Port);\n        LogMessage("Experimental PC network probe; see NET65 log. Online gameplay is not implemented yet.");')
     s=once(s,'original UBrowser PC masters configured; gameplay replication unavailable','original UBrowser PC masters configured; NET65 lab transport available; gameplay replication unavailable')
     p.write_text(s)
+
+    # The original UnrealURL parser drops the last option in multi-option
+    # URLs and never populates Host. Intercept explicit networking requests
+    # before normal local map travel, including the console open path.
+    s=p.read_text()
+    s=once(s,'UnrealURL url(newURL);','''UnrealURL url(newURL);
+    if(LaunchInfo.IsNerfArenaBlast()){
+        NerfWire65::Endpoint target;
+        if(NerfWire65::endpoint(newURL,target)){
+            url.Host=target.host;url.Port=target.port;
+        }
+        if(NerfWire65::listenOption(newURL)){
+            NerfSessionLog::Write("NET65","listen requested; hosting not implemented; local map travel prevented",true);
+            LogMessage("Hosting is not implemented in this test build.");
+            return;
+        }
+    }''')
+    s=once(s,'const std::string& maparg = args[1];\n\n\t\tUnrealURL url(maparg);','''const std::string& maparg = args[1];
+        NerfWire65::Endpoint target;
+        if(LaunchInfo.IsNerfArenaBlast() && NerfWire65::endpoint(maparg,target)){
+            ClientTravel(maparg,ETravelType::TRAVEL_Absolute,false);
+            return {};
+        }
+
+        UnrealURL url(maparg);''')
+    p.write_text(s)
+    # Keep bounds checks; provide the actual failing offsets in future logs.
+    for name in ("Packages/Core/UObject.h","Packages/Core/Properties/UProperty.h"):
+        q=root/"src/engine/SurrealEngine"/name
+        old=q.read_text()
+        token='Exception::Throw("Property offset out of bounds!");'
+        if old.count(token)!=2:raise RuntimeError(name+" unexpected bounds-check count")
+        q.write_text(old.replace(token,'Exception::Throw("Property offset out of bounds! offset="+std::to_string(offset)+" size="+std::to_string(Size));'))
     for name in ("vita_main.cpp","VitaConfig.h","VitaRenderDevice.cpp","NerfSessionLog.h"):
         p=v/name;s=p.read_text()
         if "B64" not in s:raise RuntimeError(name)
-        p.write_text(s.replace("B64-LightLogs","B65-NetLab").replace("B64","B65"))
+        p.write_text(s.replace("B64-LightLogs","B65-NetLab2").replace("B64","B65"))
     edit(v/"CMakeLists.txt",'"00.64"','"00.65"')
     edit(v/"vita_main.cpp","NerfOldLog(item.d_name,64)","NerfOldLog(item.d_name,65)")
     edit(v/"vita_main.cpp","PC browser text TCP/UDP only; no peer or gameplay transport","PC browser and controlled v300 UDP lab; no gameplay replication")
