@@ -32,7 +32,9 @@ def main(root):
             return;
         }
     }''')
-    s=once(s,'const std::string& maparg = args[1];\n\n\t\tUnrealURL url(maparg);','''const std::string& maparg = args[1];
+    s=once(s,'else if ((command == "open" || command == "start") && args.size() == 2)\n\t{\n\t\tconst std::string& maparg = args[1];\n\n\t\tUnrealURL url(maparg);','''else if ((command == "open" || command == "start") && args.size() == 2)
+    {
+        const std::string& maparg = args[1];
         NerfWire65::Endpoint target;
         if(LaunchInfo.IsNerfArenaBlast() && NerfWire65::endpoint(maparg,target)){
             ClientTravel(maparg,ETravelType::TRAVEL_Absolute,false);
