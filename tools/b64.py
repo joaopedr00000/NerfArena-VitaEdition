@@ -28,7 +28,7 @@ def main(root):
     s=once(s,"static double samples[120];","static double samples[600];")
     s=once(s,"if(n==120) {","if(n==600) {")
     s=once(s,'+" n=120 p99_ms="+std::to_string(samples[118])+','+" n=600 p99_ms="+std::to_string(samples[593])+')
-    s=once(s,'+" max_ms="+std::to_string(samples[119])+','+" max_ms="+std::to_string(samples[599])+')
+    s=once(s,'std::to_string(samples[119])','std::to_string(samples[599])')
     p.write_text(s)
     print("B64: log-only startup retention; legacy summaries and sampled actor timings every 600 frames; core 120-frame metrics retained.")
 if __name__=="__main__":main(Path(sys.argv[1]))
