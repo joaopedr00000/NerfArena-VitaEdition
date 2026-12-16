@@ -19,7 +19,15 @@ def main(root):
     p=e/"Engine.cpp"
     s=p.read_text()
     s=once(s,'#include "Engine.h"','#include "Engine.h"\n#include "ai62.h"')
-    s=once(s,"std::string options = url.GetOptions();",'''std::string options = url.GetOptions();
+    # The Vita upstream may rewrite the InitGame options expression.
+    # Insert immediately before the call, independent of its original source.
+    load=s.index("void Engine::LoadMap(")
+    tail=s[load:]
+    import re
+    match=re.search(r"(?m)^(\s*)(?:CallEvent|VitaCallEvent)\(GameInfo, EventName::InitGame,",tail)
+    if match:
+        insert=match.start()
+        tail=tail[:insert]+'''
         if(LaunchInfo.IsNerfArenaBlast() && url.Host.empty() &&
            LevelPackage->GetPackageName().ToString().rfind("PM-",0)==0 &&
            GameInfo && GameInfo->IsA("DeathMatchGame")){
@@ -28,7 +36,11 @@ def main(root):
                 LevelInfo->URL.AddOrReplaceOption("Bots="+std::to_string(requested));
                 options=LevelInfo->URL.GetOptions();
             }
-        }''')
+        }
+'''+tail[insert:]
+        s=s[:load]+tail
+    else:
+        print("B62: InitGame call variant; retain post-InitGame InitialBots property override")
     anchor='if(LevelPackage->GetPackageName().ToString()=="PM-Amateur") {'
     s=once(s,anchor,'''if(LaunchInfo.IsNerfArenaBlast() && url.Host.empty() &&
            LevelPackage->GetPackageName().ToString().rfind("PM-",0)==0 &&
@@ -42,7 +54,7 @@ def main(root):
             }else NerfSessionLog::Write("AI62","original bot selection retained; property unavailable or disabled",true);
         }
         '''+anchor)
-    s=once(s,"NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs);",'''NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs);
+    s=once(s,"NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs,nerfPaceNow,nerfPaceNow-nerfBeforePace);",'''NerfFrameMetrics::Begin(nerfReadBytes,nerfReadUs,nerfPaceNow,nerfPaceNow-nerfBeforePace);
         if(LaunchInfo.IsNerfArenaBlast() && Level && NerfFrameMetrics::frame%120==1){
             unsigned count=0,alive=0;
             for(auto* a:Level->Actors)if(a && !a->bDeleteMe()){
