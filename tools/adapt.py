@@ -5270,3 +5270,171 @@ replace(loop,"float bestAim = 0.997564f; // cos(4 degrees)",
         static const float minAim=std::cos(float(cone)*0.017453292519943295f);
         float bestAim=minAim;''')
 print("Multiplayer source bring-up: DNS completion, bounded UDP manual text, universal offline controller slowdown; game replication still pending.")
+
+
+# MP01: native Vita UDP transport, resolver and bounded event delivery.
+# No synthetic gameplay or change to the engine's NetMode.
+(vita/"NerfVitaNet.h").write_text(r'''#pragma once
+#include <psp2/net/net.h>
+#include <psp2/sysmodule.h>
+#include <cstdint>
+namespace NerfVitaNet {
+alignas(4096) inline unsigned char memory[128*1024]{};
+inline int moduleResult=-1,initResult=-1;
+inline bool ready=false;
+inline int OpenUdp(){
+    if(!ready)return -1;
+    int fd=sceNetSocket("nerf_udp",SCE_NET_AF_INET,SCE_NET_SOCK_DGRAM,SCE_NET_IPPROTO_UDP);
+    if(fd<0)return fd;
+    int one=1;
+    if(sceNetSetsockopt(fd,SCE_NET_SOL_SOCKET,SCE_NET_SO_NBIO,&one,sizeof(one))<0){
+        sceNetSocketClose(fd);return -1;
+    }
+    return fd;
+}
+inline void Start(){
+    moduleResult=sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
+    SceNetInitParam p{memory,int(sizeof(memory)),0};
+    initResult=sceNetInit(&p);
+    // If another library initialized SceNet, verify actual socket access.
+    int fd=sceNetSocket("nerf_net_probe",SCE_NET_AF_INET,SCE_NET_SOCK_DGRAM,SCE_NET_IPPROTO_UDP);
+    ready=fd>=0;
+    if(fd>=0)sceNetSocketClose(fd);
+}
+inline SceNetSockaddrIn Address(uint32_t ip,uint16_t port){
+    SceNetSockaddrIn a{};
+    a.sin_len=sizeof(a);a.sin_family=SCE_NET_AF_INET;
+    a.sin_addr.s_addr=ip;a.sin_port=port;return a;
+}
+inline bool Resolve(const char* domain,uint32_t& result){
+    if(!ready)return false;
+    SceNetInAddr addr{};
+    if(sceNetInetPton(SCE_NET_AF_INET,domain,&addr)==1){
+        result=addr.s_addr;return true;
+    }
+    int rid=sceNetResolverCreate("nerf_dns",nullptr,0);
+    if(rid<0)return false;
+    const int rc=sceNetResolverStartNtoa(rid,domain,&addr,2,1,0);
+    sceNetResolverDestroy(rid);
+    if(rc<0)return false;
+    result=addr.s_addr;return true;
+}
+}
+''')
+# Start after logging is available, before the game thread. Failure
+# does not affect offline gameplay. SceNet stays alive until process exit.
+replace(main,'#include "NerfAssetPrefetch.h"','#include "NerfAssetPrefetch.h"\n#include "NerfVitaNet.h"')
+replace(main,'Log(("game: " + gameFolder).c_str());',
+    '''Log(("game: " + gameFolder).c_str());
+    NerfVitaNet::Start();
+    NerfSessionLog::Write("NET","SceNet module="+std::to_string(NerfVitaNet::moduleResult)+
+        " init="+std::to_string(NerfVitaNet::initResult)+
+        " udp_socket_probe="+std::to_string(NerfVitaNet::ready),true);''')
+replace(main,"no network transport enabled","UE1 gameplay replication unavailable")
+# Existing desktop sockets still compile in upstream; use direct Vita
+# calls for the actual UDP actor on this Vita-specific generated tree.
+udp.write_text(r'''
+#include "Precomp.h"
+#include "UUdpLink.h"
+#include "VM/ScriptCall.h"
+#include "VM/Frame.h"
+#include "Packages/Core/UFunction.h"
+#include "NerfVitaNet.h"
+#include <array>
+#include <algorithm>
+
+UUdpLink::UUdpLink(NameString name,UClass* base,ObjectFlags flags):UInternetLink(name,base,flags){
+    handle=NerfVitaNet::OpenUdp();
+    if(handle<0){LastError=handle;handle=invalid_socket_value;}
+}
+UUdpLink::~UUdpLink(){
+    if(handle!=invalid_socket_value)sceNetSocketClose(handle);
+}
+int UUdpLink::BindPort(int port,bool next){
+    if(handle==invalid_socket_value || port<0 || port>65535)return 0;
+    for(int offset=0;offset<(next?16:1) && port+offset<=65535;++offset){
+        auto addr=NerfVitaNet::Address(0,sceNetHtons(uint16_t(port+offset)));
+        const int rc=sceNetBind(handle,reinterpret_cast<const SceNetSockaddr*>(&addr),sizeof(addr));
+        if(rc<0){LastError=rc;continue;}
+        unsigned len=sizeof(addr);
+        const int name=sceNetGetsockname(handle,reinterpret_cast<SceNetSockaddr*>(&addr),&len);
+        if(name<0){LastError=name;return 0;}
+        LocalIP.Addr=addr.sin_addr.s_addr;LocalIP.Port=addr.sin_port;
+        return sceNetNtohs(addr.sin_port);
+    }
+    return 0;
+}
+int UUdpLink::ReadText(IpAddr& addr,std::string& str){
+    str.clear();
+    if(handle==invalid_socket_value || LinkMode()==MODE_Binary)return 0;
+    std::array<char,4096> bytes{};
+    SceNetSockaddrIn peer{};
+    unsigned len=sizeof(peer);
+    int n=sceNetRecvfrom(handle,bytes.data(),bytes.size(),SCE_NET_MSG_DONTWAIT,
+        reinterpret_cast<SceNetSockaddr*>(&peer),&len);
+    if(n<=0 || n>=int(bytes.size()) || peer.sin_family!=SCE_NET_AF_INET)return 0;
+    addr.Addr=peer.sin_addr.s_addr;addr.Port=peer.sin_port;
+    str.assign(bytes.data(),size_t(n));
+    return n;
+}
+bool UUdpLink::SendText(const IpAddr& addr,const std::string& str){
+    if(handle==invalid_socket_value || str.size()>4094 || LinkMode()==MODE_Binary || !addr.Port)return false;
+    auto peer=NerfVitaNet::Address(addr.Addr,addr.Port);
+    std::string msg=str;
+    if(LinkMode()==MODE_Line)msg+="\r\n";
+    int n=sceNetSendto(handle,msg.data(),msg.size(),SCE_NET_MSG_DONTWAIT,
+        reinterpret_cast<const SceNetSockaddr*>(&peer),sizeof(peer));
+    if(n<0)LastError=n;
+    return n==int(msg.size());
+}
+void UUdpLink::Tick(float elapsed){
+    UInternetLink::Tick(elapsed);
+    if(handle==invalid_socket_value || LinkMode()==MODE_Binary)return;
+    // One callback per tick; script may close/destroy the actor.
+    if(ReceiveMode()==RMODE_Manual){
+        char byte=0;
+        DataPending()=sceNetRecvfrom(handle,&byte,1,SCE_NET_MSG_PEEK|SCE_NET_MSG_DONTWAIT,nullptr,nullptr)>0?1:0;
+        return;
+    }
+    if(ReceiveMode()!=RMODE_Event)return;
+    const char* event=LinkMode()==MODE_Line?"ReceivedLine":"ReceivedText";
+    UFunction* fn=FindEventFunction(this,event);
+    if(!fn || fn->Properties.size()<2)return;
+    auto* addressProp=UObject::Cast<UStructProperty>(fn->Properties[0]);
+    if(!addressProp)return;
+    IpAddr address{};std::string msg;
+    if(!ReadText(address,msg))return;
+    if(LinkMode()==MODE_Line){
+        while(!msg.empty() && (msg.back()=='\r' || msg.back()=='\n'))msg.pop_back();
+    }
+    UStructProperty prop({},nullptr,ObjectFlags::NoFlags);
+    prop.Struct=addressProp->Struct;
+    CallEvent(this,event,{ExpressionValue::Variable(&address,&prop),ExpressionValue::StringValue(msg)});
+}
+int UUdpLink::ReadBinary(IpAddr&,int,uint8_t&){return 0;}
+bool UUdpLink::SendBinary(const IpAddr&,int,uint8_t){return false;}
+''')
+# Native resolver used from existing async resolver thread. Never
+# detach or run DNS synchronously on the engine tick.
+replace(inet,'#include "Engine.h"','#include "Engine.h"\n#include "NerfVitaNet.h"')
+s=inet.read_text()
+a=s.index("in_addr_t ipv4_address = inet_addr(_address.c_str());")
+b=s.index("std::unique_lock<std::mutex> lock2(Mutex);",a)
+s=s[:a]+'''uint32_t ipv4_address=INADDR_NONE;
+                NerfVitaNet::Resolve(_address.c_str(),ipv4_address);
+
+                '''+s[b:]
+inet.write_text(s)
+# Preserve existing SceSysmodule linkage and explicitly add network stub.
+s=shared.read_text()
+assert s.count("-ltaihen_stub")==1
+shared.write_text(s.replace("-ltaihen_stub","-ltaihen_stub -lSceNet_stub"))
+for p in (main,cfg_header,rd):
+    p.write_text(p.read_text().replace("render-B36.cfg","render-MP01.cfg"))
+replace(main,"nerfvita B36: main started","nerfvita MP01: main started")
+replace(main,"B36 profile: ux0:data/nerfvita/render-MP01.cfg","MP01 profile: ux0:data/nerfvita/render-MP01.cfg")
+p=vita/"NerfSessionLog.h"
+p.write_text(p.read_text().replace("B36-EndpointBatch","MP01-NativeTransport").replace("nerf-B36","nerf-MP01"))
+main.write_text(main.read_text().replace("nerf-B36","nerf-MP01"))
+replace(cmake,'"00.36"','"00.37"')
+print("MP01: native SceNet UDP and DNS transport, manual/event text reception. No gameplay replication yet.")
