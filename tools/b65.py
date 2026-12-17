@@ -32,7 +32,16 @@ def main(root):
             return;
         }
     }''')
-    s=once(s,'else if ((command == "open" || command == "start") && args.size() == 2)\n\t{\n\t\tconst std::string& maparg = args[1];\n\n\t\tUnrealURL url(maparg);','''else if ((command == "open" || command == "start") && args.size() == 2)
+    s=once(s,'else if ((command == "open" || command == "start") && args.size() == 2)\n\t{\n\t\tconst std::string& maparg = args[1];\n\n\t\tUnrealURL url(maparg);','''else if (command == "nerfecho" && args.size() == 2)
+    {
+        NerfWire65::Endpoint target;
+        if(LaunchInfo.IsNerfArenaBlast() && NerfWire65::endpoint(args[1],target)){
+            NerfNet65::probe.start(target.host,target.port,true);
+            LogMessage("LAN echo started; see NET65 log.");
+        } else LogMessage("Usage: nerfecho 192.168.1.10:4444");
+        return {};
+    }
+    else if ((command == "open" || command == "start") && args.size() == 2)
     {
         const std::string& maparg = args[1];
         NerfWire65::Endpoint target;
