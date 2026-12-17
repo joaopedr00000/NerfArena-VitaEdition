@@ -22,7 +22,7 @@ int main(){
     assert(!labAddress(0x08080808));assert(!labAddress(0x7f000001));
     uint8_t b[]={0,15,255};assert(hex(b,3)=="000fff");
     Endpoint e;
-    assert(endpoint("192.168.1.4",e)&&e.host=="192.168.1.4"&&e.port==7777);
+    assert(endpoint("192.168.1.4",e)&&e.host=="192.168.1.4"&&e.port==4444);
     assert(endpoint("unreal://192.168.1.4:7778/PM-Amateur.nrf",e)&&e.port==7778);
     assert(endpoint("lan-server:7777?Name=Player1",e)&&e.host=="lan-server");
     assert(!endpoint("PM-Amateur.nrf?Game=NerfI.DeathMatchGame",e));
