@@ -68,7 +68,7 @@ inline std::string hex(const uint8_t* p,std::size_t n) {
 }
 
 // Interpret only explicit Unreal endpoints, never ordinary map filenames.
-struct Endpoint { std::string host; int port=7777; };
+struct Endpoint { std::string host; int port=4444; };
 inline bool endpoint(std::string raw,Endpoint& out){
     out=Endpoint{};
     auto first=raw.find_first_not_of(" \t");
@@ -96,7 +96,7 @@ inline bool endpoint(std::string raw,Endpoint& out){
         }
         if(groups!=4)return false;
     }
-    int port=7777;
+    int port=4444;
     if(colon!=std::string::npos){
         auto tail=raw.substr(colon+1);
         if(tail.empty()||tail.size()>5)return false;
