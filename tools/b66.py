@@ -1,4 +1,4 @@
-"""B66 audit: preserve B65 gameplay and distinguish valid CPU samples."""
+"""B67 audit: preserve B65 gameplay and distinguish valid CPU samples."""
 from pathlib import Path
 import sys
 from cortex_a9 import once, edit
@@ -16,7 +16,7 @@ def main(root):
             const uint64_t elapsed=lastWall && wall>lastWall ? wall-lastWall : 0;
             SceUID ids[4]={sceKernelGetThreadId(),VitaJobs::nerfThreadIds[0],
                 VitaJobs::nerfThreadIds[1],gl->Threaded()?gl->NerfThreadId():-1};
-            std::string cpu="B66 CPU: elapsed_us="+std::to_string(elapsed);
+            std::string cpu="B67 CPU: elapsed_us="+std::to_string(elapsed);
             for(int i=0;i<4;++i) {
                 const std::string prefix=" t"+std::to_string(i);
                 SceKernelThreadInfo info{};
@@ -39,9 +39,9 @@ def main(root):
     p.write_text(s)
     for name in ("vita_main.cpp","VitaConfig.h","VitaRenderDevice.cpp","NerfSessionLog.h"):
         p=v/name
-        p.write_text(p.read_text().replace("B65-NetLab2","B66-Audit").replace("B65","B66"))
-    edit(v/"CMakeLists.txt",'"00.65"','"00.66"')
-    edit(v/"vita_main.cpp","NerfOldLog(item.d_name,65)","NerfOldLog(item.d_name,66)")
+        p.write_text(p.read_text().replace("B65-NetLab2","B67-LanTransport").replace("B65","B67"))
+    edit(v/"CMakeLists.txt",'"00.65"','"00.67"')
+    edit(v/"vita_main.cpp","NerfOldLog(item.d_name,65)","NerfOldLog(item.d_name,67)")
     p=v/"CMakeLists.txt"
     marker="include("+chr(36)+"{CMAKE_CURRENT_LIST_DIR}/flipendo-vita.cmake)"
     cmake=r'''set(NERF_PGO_MODE "OFF" CACHE STRING "OFF, GENERATE, USE")
@@ -72,7 +72,7 @@ endif()
 #endif
     sceKernelExitProcess(status);''')
     p.write_text(s)
-    print("B66: valid runtime deltas, optional PGO configuration, unchanged gameplay.")
+    print("B67: valid runtime deltas, optional PGO configuration, unchanged gameplay.")
 
 if __name__=="__main__":
     main(Path(sys.argv[1]).resolve())
