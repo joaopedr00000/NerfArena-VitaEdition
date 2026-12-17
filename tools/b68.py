@@ -66,6 +66,9 @@ inline void ReportHud68(){
     for field,stage in [("preRender","HudPre68"),("renderOverlays","HudOverlay68"),("postRender","HudPost68")]:
         anchor="NerfFrameMetrics::Scope perf(NerfFrameMetrics::"+field+");"
         s=once(s,anchor,"NerfFrameMetrics::HudStageScope68 stage68(NerfFrameMetrics::"+stage+"); "+anchor)
+    render.write_text(s)
+    render=render.with_name("RenderCanvas.cpp")
+    s=render.read_text()
     s=once(s,"NerfFrameMetrics::Scope cost(NerfFrameMetrics::canvasActor);",
         "NerfFrameMetrics::Scope cost(NerfFrameMetrics::canvasActor);\n    NerfFrameMetrics::HudSample68 actor68(NerfFrameMetrics::HudActor68);")
     render.write_text(s)
