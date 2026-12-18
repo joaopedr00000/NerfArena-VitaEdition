@@ -53,7 +53,7 @@ class Session {
   if(!openSocket(beacon,0,BeaconPort)||!openSocket(querySock,local.local,QueryPort)||!openSocket(lobbySock,local.local,LobbyPort)){
    log("hidden: LAN port bind failed");statusCode=3;return;
   }
-  Lobby lobby(uint32_t(sceKernelGetSystemTimeWide()));uint64_t report=now(),verify=report,window=report;
+  Lobby lobby{static_cast<uint32_t>(sceKernelGetSystemTimeWide())};uint64_t report=now(),verify=report,window=report;
   unsigned replies=0,prior=0;
   statusCode=1;log("visible on private LAN only; no game replication; no IP in logs");
   while(!cancel.load()){
