@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 vita=work/flipendo/vita
 flags=(-std=c++17 -O2 -Wall -Wextra -Werror -pthread)
 python3 tools/multiplayer_discovery.py --self-test
-for test in log_cleanup frame_window vm_dispatch collision_perf render_perf audio_perf mesh_stream route_index scene stability hotpath50 arena56 hud57 gameplay59 pc61 ai62 b65_wire; do
+python3 tools/test_b66_udp.py
+for test in log_cleanup frame_window vm_dispatch collision_perf render_perf audio_perf mesh_stream route_index scene stability hotpath50 arena56 hud57 gameplay59 pc61 ai62 b65_wire b66_mesh; do
     echo "Checking $test"
     g++ "${flags[@]}" "tools/test_$test.cpp" -o "work/test_$test"
     "work/test_$test"
@@ -37,3 +38,4 @@ for lanes in 0 1; do
     done
 done
 python3 -m unittest discover -s lab -p 'test_frame_budget.py' -v
+
