@@ -5,7 +5,7 @@
 // versions, settings, saves, dumps, and any name not in the exact grammar.
 inline bool NerfOldLog(std::string_view name, unsigned current)
 {
-    if(name.size()<5 || name.substr(name.size()-4)!=".log") return false;
+    if(name=="nerf.log" || name.size()<5 || name.substr(name.size()-4)!=".log") return false;
     name.remove_suffix(4);
     for(std::string_view stem : {"vita-main","nerf","frame-trace","input","menu","gpu"}) {
         if(name.substr(0,stem.size())!=stem) continue;

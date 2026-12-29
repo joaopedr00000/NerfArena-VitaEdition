@@ -32,6 +32,18 @@ int main() {
     run(true,false);
     r[17]=0;
     run(true,true);
-    assert(NerfCacheBudget::checks==1 && NerfLightCache::stores==2);
+    assert(NerfCacheBudget::checks==2 && NerfLightCache::stores==2);
+    // Distinct, byte-verified candidates can coexist despite identical samples.
+    p[4]=0;run(true,true);
+    p[4]=2;run(true,false);
+    p[4]=3;run(true,false);
+    p[4]=0;run(true,true);
+    p[4]=4;run(true,false);
+    p[4]=0;run(true,true);
+    assert(NerfCacheBudget::checks==4);
+    p[4]=17;run(true,false); // least recently used entry was replaced
+    s[5]=1;run(true,false);
+    s[5]=0;run(true,true);
+    assert(NerfCacheBudget::checks==4);
     std::puts("Exact lighting cache, moving lights and in-place refills passed");
 }

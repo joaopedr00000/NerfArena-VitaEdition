@@ -4,6 +4,12 @@ A native PlayStation Vita port of **Nerf Arena Blast (1999)** by [João Pedro / 
 
 The game runs natively on real PlayStation Vita hardware at **960 × 544**, targeting a 60 FPS cap. Actual performance varies with maps, bots and hardware clocks. This is an experimental development build, not a public beta release. Offline gameplay is the current focus; the original PC server browser is experimental and joining an online game is not implemented.
 
+## B75 — experimental
+
+The B73 hardware log covered 55,080 frames and averaged **44.16 FPS** including map changes. B75 targets the largest stalls in Plaza and Sequoia by reusing steady lighting and reducing repeated mesh, visibility and file operations. Sustained 60 FPS still needs verification on a physical Vita.
+
+**Teste no Vita:** [roteiro da B75](docs/B75-Guia.md) · [medições da B73 e mudanças na B75](DESEMPENHO-B75.md). Confira as miras por arma, os portais, a direção livre nas rampas e o elevador de PM-Amateur.
+
 ## Installation / Instalação
 
 ### English
@@ -41,14 +47,25 @@ Copy any other folders from your installation as well, including Save if supplie
 4. Confirme que existe `ux0:data/nerfvita/game/System/Nerf.exe` (ou `nerf.exe`) e que os pacotes originais estão presentes. O executável de Windows identifica o jogo; não é executado diretamente no Vita.
 5. Abra o jogo pela LiveArea. O VPK contém os recursos da engine e cria o perfil de renderização automaticamente. Não inclui os dados comerciais do jogo.
 
-### Diagnostics / Diagnósticos (B64)
+### Diagnostics / Diagnósticos (B75)
 
-- Current log / log atual: `ux0:data/nerfvita/nerf-B64.log`.
-- Previous session / sessão anterior: `nerf-B64-prev.log` (rotation on next start).
-- `render-B64.cfg`: `cleanup_old_logs=1` removes recognized older-build logs once at startup, without deleting old profiles, saves, dumps or game data. Set `0` to retain older logs. Back up logs before upgrading.
+- Single log / log único: `ux0:data/nerfvita/nerf.log`. Copy it before restarting the game. **Cada abertura reinicia o log. Copie antes de reabrir.**
+- `render-B75.cfg`: `cleanup_old_logs=1` removes recognized older-build logs at startup. Back up logs before upgrading. **Salve os logs antigos antes da primeira abertura.** Saves and configuration profiles are preserved.
 - `tick_sample_every=600` reduces detailed CPU sampling; set `120` for closer profiling. Legacy renderer summaries use 600 frames; core frame-budget and render-cost summaries retain 120-frame windows.
 - `offline_bots=-1` restores original bot selection; `0`–`16` requests a count on supported offline maps. Actual count may be limited by the game scripts.
 - Online PC play is not implemented yet. No P2P service or new menu has been added.
+
+## Build B75 from source
+
+Use a fresh Linux checkout with Git, Bash, GNU patch, a C++20 compiler, Python 3.12 with Pillow 11.3.0, and Docker. The preparation script resets the engine and Vita checkouts under `work/flipendo/`; keep local changes elsewhere.
+
+```bash
+GITHUB_SHA="$(git rev-parse HEAD)" bash tools/prepare.sh
+bash tools/test_host.sh
+bash tools/release75.sh
+```
+
+The package and SHA-256 file are written to `work/`. The optional `tools/build75.py` helper assumes a preconfigured incremental VitaSDK container.
 
 [Support development on Ko-fi](https://ko-fi.com/joaopedr00000)
 

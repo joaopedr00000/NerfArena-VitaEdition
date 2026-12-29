@@ -2,6 +2,7 @@
 // SDL remains responsible for window/display and keyboard events.
 #include "sdl2_display_window.h"
 #include "VitaConfig.h"
+#include "NerfGameplay.h"
 #include <psp2/ctrl.h>
 #include <psp2/touch.h>
 #include <algorithm>
@@ -104,6 +105,18 @@ void VitaPollPad() {
         set(InputKey::Joy2,!menu&&(b&SCE_CTRL_SQUARE));
         set(InputKey::Joy3,!menu&&(b&SCE_CTRL_LEFT));
         set(InputKey::Joy4,!menu&&(b&SCE_CTRL_RIGHT));
+        static const bool shortcuts=VitaConfigInt("touch_weapons",1)!=0;
+        static bool heldTouch=false;
+        if(shortcuts && !menu) {
+            SceTouchData touch{};
+            if(sceTouchPeek(SCE_TOUCH_PORT_FRONT,&touch,1)>0) {
+                if(touch.reportNum && !heldTouch) {
+                    int slot=NerfGameplay::touchSlot(touch.report[0].x,touch.report[0].y);
+                    if(slot) set(static_cast<InputKey>('0'+slot%10),true);
+                }
+                heldTouch=touch.reportNum!=0;
+            }
+        } else heldTouch=true;
         if(menu) {
             double mx=rx!=0 ? rx : lx;
             double my=ry!=0 ? ry : ly;

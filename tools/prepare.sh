@@ -77,6 +77,12 @@ python3 "$ROOT/tools/b65.py" "$WORK/flipendo"
 python3 "$ROOT/tools/b66.py" "$WORK/flipendo"
 python3 "$ROOT/tools/b68.py" "$WORK/flipendo"
 python3 "$ROOT/tools/b69.py" "$WORK/flipendo"
+python3 "$ROOT/tools/b70.py" "$WORK/flipendo"
+python3 "$ROOT/tools/b71.py" --prepared
+python3 "$ROOT/tools/cpu73.py" --prepared
+python3 "$ROOT/tools/ramp74.py" --prepared
+python3 "$ROOT/tools/b75.py" --install
+bash "$WORK/flipendo/vita/apply_fixes.sh" "$WORK/flipendo/src/engine" --nerf75
 
 # Replace upstream branding with the user-provided Nerf artwork.
 python3 "$ROOT/tools/make_nerf_livearea.py" "$ROOT/assets/livearea" "$WORK/flipendo/vita/sce_sys"
