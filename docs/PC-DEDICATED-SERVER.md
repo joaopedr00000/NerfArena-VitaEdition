@@ -1,8 +1,34 @@
-# Run a dedicated Nerf ArenaBlast server on a Windows PC
+# Run a dedicated Nerf ArenaBlast server on a PC
 
 **Who can join?** This guide uses the original PC game's dedicated server. Use matching PC game versions and content on the server and clients. The Vita port's original server browser and UDP tests do not provide playable sessions on this server. Seeing a listing only confirms discovery.
 
 A dedicated server stays up when the player who started it leaves. The hosting PC must stay awake, online and signed in while the server runs.
+
+**Hosting for Vita B77 instead?** Follow the [native Linux and Windows connection service guide](../server/README.md). It uses a separate protocol and port.
+
+## Linux option: Windows game under Wine (experimental)
+
+The original executable is a Windows program. This Wine path needs a graphical desktop, a tray that can display Wine icons and a Wine installation with 32-bit application support. It has not been verified with the original game here.
+
+1. As a regular user, install your own game into an isolated Wine prefix or use an existing working installation. Use the same prefix for setup and launch. For example:
+
+   ```bash
+   export WINEPREFIX="$HOME/.local/share/wineprefixes/nerf"
+   mkdir -p "$WINEPREFIX"
+   winecfg
+   wine "/path/to/your/Setup.exe"
+   ```
+
+2. Adjust the path and capitalization to match your installation:
+
+   ```bash
+   export WINEPREFIX="$HOME/.local/share/wineprefixes/nerf"
+   cd "$WINEPREFIX/drive_c/Program Files (x86)/Nerf/System" || exit 1
+   wine Nerf.exe
+   ```
+
+3. Follow the same in-game steps below. Keep the desktop session open. Use `ip -4 addr` to find the hosting address, `ss -lunp` to inspect bound UDP ports, and your Linux firewall in place of Windows Firewall. For example, with UFW and an example home subnet, use `sudo ufw allow from 192.168.1.0/24 to any port 4444:4445 proto udp`. Adjust the subnet and allow invited players' public addresses separately.
+4. If the tray icon or game fails under Wine, use a Windows host for the original PC server. For a headless Linux VPS serving B77 clients, use the Python service linked above.
 
 ## 1. Start a private game first
 

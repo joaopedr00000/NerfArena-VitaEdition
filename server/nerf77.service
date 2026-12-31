@@ -1,0 +1,20 @@
+[Unit]
+Description=Nerf Arena Vita B77 private UDP rendezvous and relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+LoadCredential=online77.txt:/etc/nerf77/online77.txt
+ExecStart=/usr/bin/python3 -B /opt/nerf77/nerf77.py --config %d/online77.txt --bind 0.0.0.0
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET
+
+[Install]
+WantedBy=multi-user.target

@@ -12,7 +12,8 @@ The port runs at **960 × 544** on PlayStation Vita. In a B73 hardware test, 55,
 
 ## Hosting multiplayer
 
-[How to run a dedicated Nerf ArenaBlast server on a Windows PC](docs/PC-DEDICATED-SERVER.md) — choose maps and modes, test locally, and let friends join from another network. The original PC server requires compatible PC clients. The guide explains Vita compatibility separately.
+- [Dedicated game server for PC clients](docs/PC-DEDICATED-SERVER.md) — Windows setup, an experimental Wine option on Linux, maps, game modes and internet access.
+- [B77 private connection service for Vita clients](server/README.md) — Windows or Linux, optional systemd service, UDP peer discovery, host election, map rotation and relay. This requires a compatible experimental B77 client. The service does not simulate gameplay.
 
 ## Credits and acknowledgements
 
