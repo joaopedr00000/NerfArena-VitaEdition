@@ -1,5 +1,5 @@
 [Unit]
-Description=Nerf Arena Vita B77 private UDP rendezvous and relay
+Description=Nerf Arena Vita B77-B79 private UDP rendezvous and relay
 After=network-online.target
 Wants=network-online.target
 

@@ -1,6 +1,6 @@
-# Host a private B77/B78 connection service on Linux or Windows
+# Host a private B77–B79 connection service on Linux or Windows
 
-Use this service to connect **experimental B77 or B78 Vita clients** on different internet connections. You need one reachable PC or VPS, Python 3.9+ and the same private configuration file on every participating Vita. No Python packages or game files are needed on the server. Existing B77 groups can keep their `online77.txt` file.
+Use this service to connect **experimental B77, B78 or B79 Vita clients** on different internet connections. You need one reachable PC or VPS, Python 3.9+ and the same private configuration file on every participating Vita. No Python packages or game files are needed on the server. Existing groups can keep their `online77.txt` file. Update `nerf77.py` and restart the service before testing B79.
 
 The service groups up to eight Vitas per map, elects the longest-connected member as coordinator, announces the next map and relays UDP when a peer connection fails. Each Vita runs its own simulation. **This is an experimental transport.** It does not run the original game, synchronize the whole world or accept original PC clients. For a dedicated game server with PC clients, follow [the original server guide](../docs/PC-DEDICATED-SERVER.md).
 
@@ -37,14 +37,26 @@ Leave the terminal running. The expected message starts with `NV77 UDP 0.0.0.0:2
 ## 3. Connect two Vitas
 
 1. Copy the **same** `online77.txt` privately to `ux0:data/nerfvita/online77.txt` on each console. Do not include it in a public VPK.
-2. Set `online77=1` in `ux0:data/nerfvita/render-B78.cfg` on B78 or `render-B77.cfg` on B77. Use B78 on all consoles to get the same bot settings.
+2. Set `online77=1` in `ux0:data/nerfvita/render-B79.cfg` on B79. Older builds use the matching version number in the filename. Use B79 on all consoles for Plaza support and the initial match snapshot.
 3. Put one Vita on home Wi-Fi and the other on another network, such as a phone hotspot. Enter the same map, for example `PM-Sequoia`. Map variants have separate rooms.
 4. Inspect `[NET77]` in `ux0:data/nerfvita/nerf.log`. Expect `role=host` on the first Vita, `role=peer` on the second, and `peers=1` on both. After movement, `direct_rx` should increase if a direct path works. `relay_rx` increases when the relay is used. A few relayed packets at startup are normal.
 5. Leave the map on the host. The next longest-connected member takes over. An abrupt disconnect takes about four seconds plus a roster update. The PC service must stay online.
 
-## 4. Manage WarBots on B78
+### Meet in the Plaza (B79)
 
-Each additional member of the room takes the place of one available local WarBot on each B78 console. With four bots at the start, a second player leaves three active bots, a third leaves two, and one departure brings the number back to three. The room accepts up to eight human players even if all bots have already been replaced. A player dying or switching hosts does not by itself change the count.
+Enter `Nerf-Plaza` on both Vitas. Move away from the spawn point and face each other. The HUD shows `PLAZA 2` when both have joined. Up to eight people share one Plaza per service, independently of arena restrictions. The Plaza has no online tags, bot substitutions or automatic rotation. Only the person who enters an arena leaves the Plaza. Returning to the Plaza reconnects automatically.
+
+Remote players use the local character model. B79 sends position, facing, animation sequence and frame. If a sequence is missing on the local mesh, the avatar falls back to the local animation. These visual avatars do not block movement. After 0.9 seconds without position updates the avatar disappears; the roster count follows the membership timeout.
+
+### Join a match in progress (B79)
+
+On a normal start in `RR-Amateur`, `auto_join79=1` searches once for an active arena. The service prefers the most populated eligible room, then the oldest round. It skips the Plaza, full rooms, ending rounds and maps missing on the client. The query takes up to 2.5 seconds and does not reserve a slot while the map loads. If no offer arrives, the usual start continues. Choosing a specific arena or entering the Plaza bypasses this search. To always choose manually, set `auto_join79=0` and restart. Matching inside the selected map stays enabled.
+
+Existing players keep playing. The newcomer receives the round ID, elapsed time, available countdown, recent positions and experimental `TAGS`. The HUD shows `NET`, room size, elapsed time and tags, with your own count first. Only compatible integer timer fields are adjusted. The coordinator can change without creating a new round. An empty room loses its state. B77/B78 players can still join arenas but do not provide the B79 snapshot fields.
+
+## 4. Manage WarBots on B78 and B79
+
+Each additional member of the room takes the place of one available local WarBot on each B78 or B79 console. With four bots at the start, a second player leaves three active bots, a third leaves two, and one departure brings the number back to three. The room accepts up to eight human players even if all bots have already been replaced. A player dying or switching hosts does not by itself change the count.
 
 The Vita pauses the bot and its weapon, removes the bot from the active pawn list and disables its collision. The bot returns with its saved health once the position is free of other living local pawns. A dropped connection has to expire first. Check `[BOTS78]` in `nerf.log`: `peers` excludes the local player, `reserved` counts paused bots, and `out` and `back` describe the latest change. Map scripts determine how many bots exist. The original scoreboard may still list paused bots.
 
@@ -56,7 +68,7 @@ To keep the original tactics while retaining automatic replacement:
 python3 nerf77.py --bind 0.0.0.0 --bots classic
 ```
 
-For one console, set `pc_bots78=0` in `render-B78.cfg` and restart the game. In hard mode look for `[NET77] pc_bots=hard`, `bot_requests`, `plans` and `aimed`. Late plans expire; loss of the server restores local tactics. B77 clients keep their original bot behavior. Bot identities, pickups, objectives, damage and the original score remain local and can differ between consoles. Remote avatars use the separate experimental `TAGS` counter.
+For one console, set `pc_bots78=0` in its versioned render profile and restart the game. In hard mode look for `[NET77] pc_bots=hard`, `bot_requests`, `plans` and `aimed`. Late plans expire; loss of the server restores local tactics. B77 clients keep their original bot behavior. Bot identities, pickups, objectives, damage and the original score remain local and can differ between consoles. Remote avatars use the separate experimental `TAGS` counter.
 
 ## 5. Choose maps and modes
 

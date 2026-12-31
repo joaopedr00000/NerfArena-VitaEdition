@@ -1,4 +1,4 @@
-"""Private B77/B78 UDP rooms, host election, rotation, relay and WarBot tactics."""
+"""Private B77–B79 UDP rooms, live arena discovery, Plaza, relay and WarBot tactics."""
 import argparse
 import hmac
 import ipaddress
@@ -14,6 +14,11 @@ HEADER = struct.Struct("!4sBBBBIQQQ")
 ENDPOINT = struct.Struct("!Q4sH")
 HELLO, CHALLENGE, ROSTER, PROBE, ACK, STATE, LEAVE = range(1, 8)
 OBSERVE, TACTIC = 8, 9
+FIND, OFFER = 10, 11
+PLAZA = 25  # Wire ID only. Never used as a menu index or rotation target.
+LIVE = struct.Struct("!4sIHH")
+POSE = struct.Struct("!I3hHHHBB")
+UNKNOWN = 65535
 OBSERVATION = struct.Struct("!6hHHH")
 PLAN = struct.Struct("!HBB")
 MAGIC = b"NV77"
@@ -68,6 +73,7 @@ class Service:
         self.secret = secrets.token_bytes(32)
         self.rooms = {}
         self.next_map = {}
+        self.rounds = {}
         self.rotation = rotation
         self.relay_only = relay_only
         self.hard_bots = hard_bots
@@ -85,6 +91,53 @@ class Service:
             if not room:
                 del self.rooms[m]
                 self.next_map.pop(m, None)
+                self.rounds.pop(m, None)
+            else:
+                for member in room.values():
+                    for uid in tuple(member["sent"]):
+                        if uid not in room:
+                            del member["sent"][uid]
+
+    def open_room(self, m, room):
+        return (len(room) < 8 and m not in self.next_map and
+                (not room or not next(iter(room.values())).get("ended")))
+
+    def active_map(self, installed, now):
+        self.expire(now)
+        available = []
+        for m, room in self.rooms.items():
+            if m == PLAZA or not installed & (1 << m) or not self.open_room(m, room):
+                continue
+            available.append((-len(room), self.rounds[m]["start"], m))
+        return min(available)[2] if available else 0
+
+    def live_update(self, room, m, uid, packet, now):
+        """Take timer samples only from the current coordinator."""
+        state = self.rounds[m]
+        member = room[uid]
+        elapsed, remaining = struct.unpack_from("!HH", packet, 36)
+        member["pose"] = packet[40:58]
+        member["ended"] = m != PLAZA and packet[58] == 81
+        if m == PLAZA or uid != next(iter(room)):
+            return
+        if state["leader"] != uid:
+            # First answer after promotion supplies the old clock to the new host.
+            state["leader"] = uid
+            return
+        if elapsed != UNKNOWN and elapsed > now - state["start"]:
+            state["start"] = now - elapsed
+        if remaining != UNKNOWN:
+            state["remaining"] = remaining
+
+    def snapshot(self, m, room, now, include_poses):
+        state = self.rounds[m]
+        elapsed = min(UNKNOWN-1, int(now - state["start"])) if m != PLAZA else UNKNOWN
+        data = LIVE.pack(b"NV79", state["id"], elapsed, state["remaining"])
+        if include_poses:
+            for member in room.values():
+                sample = member.get("pose") if now - member["seen"] < 0.9 else None
+                data += sample or bytes(POSE.size)
+        return data
 
     def choose(self, m, room):
         rotation = self.rotation or DEFAULT
@@ -101,8 +154,12 @@ class Service:
         if not hmac.compare_digest(sign(self.key, packet[:64])[64:], packet[64:]):
             return
         _, kind, m, flags, reserved, seq, uid, target, cookie = HEADER.unpack_from(packet)
-        if (not uid or not seq or not 1 <= m < len(MAPS) or reserved or
-                (self.rotation and m not in self.rotation)):
+        if not uid or not seq or reserved:
+            return
+        if kind == FIND:
+            if m or target or cookie or flags or packet[58] != 79:
+                return
+        elif m != PLAZA and (not 1 <= m < len(MAPS) or (self.rotation and m not in self.rotation)):
             return
         bucket = int(now)
         last, count = self.limit.get(addr, (-1, 0))
@@ -115,12 +172,19 @@ class Service:
             if len(self.limit) >= 512 and addr not in self.limit:
                 return
         self.limit[addr] = (bucket, count + 1)
+        if kind == FIND:
+            choice = self.active_map(int.from_bytes(packet[60:64], "big"), now)
+            body = HEADER.pack(MAGIC, OFFER, 0, choice, 0, seq, 0, uid, 0)
+            return sign(self.key, body.ljust(64, b"\0")), addr
+        if kind == HELLO:
+            self.expire(now)
         room = self.rooms.get(m, {})
         client = room.get(uid)
         if client and (client["addr"] != addr or now - client["seen"] >= TIMEOUT):
             return
         if kind == HELLO:
-            if target or flags > 1:
+            live = packet[58] in (79, 80, 81)
+            if target or flags > 1 or (m == PLAZA and (flags or packet[58] not in (79, 80))):
                 return
             installed = int.from_bytes(packet[60:64], "big")
             if not installed & (1 << m):
@@ -137,13 +201,18 @@ class Service:
                 body = HEADER.pack(MAGIC, CHALLENGE, m, 0, 0, seq, 0, uid, token)
                 return sign(self.key, body.ljust(64, b"\0")), addr
             if not client:
-                if len(room) >= 8 or m in self.next_map or any(c["addr"] == addr for c in room.values()):
+                if not self.open_room(m, room) or any(c["addr"] == addr for c in room.values()):
                     return
+                if not room:
+                    self.rounds[m] = dict(id=secrets.randbits(32) or 1, start=now, leader=uid,
+                                          remaining=UNKNOWN)
                 self.rooms[m] = room
                 client = room[uid] = dict(addr=addr, cookie=cookie, control=0, sent={}, maps=installed)
             if seq <= client["control"]:
                 return
-            client.update(control=seq, seen=now, hard=self.hard_bots and packet[59] == 78)
+            client.update(control=seq, seen=now, hard=m != PLAZA and self.hard_bots and packet[59] == 78)
+            if live:
+                self.live_update(room, m, uid, packet, now)
             if flags and uid == next(iter(room)) and m not in self.next_map:
                 choice = self.choose(m, room)
                 if choice:
@@ -155,6 +224,8 @@ class Service:
                 if self.relay_only:
                     ip, port = "0.0.0.0", 0
                 body += ENDPOINT.pack(other, socket.inet_aton(ip), port)
+            if live:
+                body += self.snapshot(m, room, now, packet[58] == 79)
             return sign(self.key, body), addr
         if not client:
             return
@@ -210,7 +281,7 @@ def main():
     parser.add_argument("--rotation", help="comma-separated map names; also restricts admission")
     parser.add_argument("--relay-only", action="store_true", help="hide peer endpoints from other clients")
     parser.add_argument("--bots", choices=("hard", "classic"), default="hard",
-                        help="B78 WarBot tactics (default: hard); classic keeps local game settings")
+                        help="B78/B79 WarBot tactics (default: hard); classic keeps local game settings")
     args = parser.parse_args()
     if args.init:
         ip = ipaddress.IPv4Address(args.init)

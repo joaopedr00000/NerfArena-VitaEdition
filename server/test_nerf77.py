@@ -85,6 +85,105 @@ class Tests(unittest.TestCase):
         self.assertEqual(plan((1200, 0, 0), (0, 0, 0), 1800, 100, 100), (550, 76, 165))
         self.assertEqual(plan((90, 0, 0), (0, 0, 0), 1000, 100, 100)[2], 65)
 
+    def live(self, uid, m, seq, token=0, t=0, state=79, elapsed=0, remaining=net.UNKNOWN, tags=0):
+        hello = bytearray(packet(net.HELLO, uid, seq, token, m=m, maps=1 << m)[:64])
+        hello[36:40] = elapsed.to_bytes(2, "big") + remaining.to_bytes(2, "big")
+        hello[40:58] = net.POSE.pack(tags, -38, 803, -2899, 44, 0, 100, 3, 0)
+        hello[58:60] = bytes([state, 78])
+        return self.exchange(net.sign(KEY, hello), t)
+
+    def enter(self, uid, m, t=0, **options):
+        challenge = self.live(uid, m, 1, t=t)[0]
+        token = net.HEADER.unpack_from(challenge)[-1]
+        roster = self.live(uid, m, 2, token, t, **options)[0]
+        self.assertEqual(roster[4], net.ROSTER)
+        return token, roster
+
+    def find(self, installed, t=0):
+        query = bytearray(packet(net.FIND, 60, 1, m=0, maps=installed)[:64])
+        query[58] = 79
+        response, _ = self.exchange(net.sign(KEY, query), t)
+        self.assertEqual(response[4], net.OFFER)
+        self.assertEqual(net.sign(KEY, response[:64]), response)
+        return response[6]
+
+    def test_plaza_separate_from_rotation_and_arenas(self):
+        self.s = net.Service(KEY, [1, 9], relay_only=True)
+        token, roster = self.enter(1, net.PLAZA)
+        self.assertEqual(roster[6:8], bytes([0, 1]))
+        self.assertEqual(self.find(0xffffffff), 0)
+        self.enter(2, 9)
+        self.assertEqual(self.find(0xffffffff), 9)
+        self.assertIsNone(self.exchange(packet(net.STATE, 1, 3, dest=2, m=net.PLAZA)))
+        self.assertIsNone(self.exchange(packet(net.HELLO, 1, 4, token, m=net.PLAZA, end=1, maps=1 << net.PLAZA)))
+        self.assertNotIn(net.PLAZA, self.s.next_map)
+        for uid in range(3, 10):
+            _, roster = self.enter(uid, net.PLAZA)
+        self.assertEqual(len(roster), 36+8*14+12+8*18+16)
+        self.assertEqual(roster[7], 8)
+        self.assertEqual(net.LIVE.unpack_from(roster, 36+8*14)[2:], (net.UNKNOWN, net.UNKNOWN))
+        self.assertEqual(net.ENDPOINT.unpack_from(roster, 36)[1:], (bytes(4), 0))
+        self.assertEqual(len(self.s.rooms[9]), 1)
+
+    def test_plaza_rejects_ninth_client_and_expired_poses(self):
+        token, _ = self.enter(1, net.PLAZA)
+        self.assertIsNone(self.live(1, net.PLAZA, 3, token, state=81))
+        _, late = self.enter(2, net.PLAZA, t=1)
+        self.assertEqual(late[76:94], bytes(net.POSE.size))
+        for uid in range(3, 9):
+            self.enter(uid, net.PLAZA, t=1)
+        challenge = self.live(9, net.PLAZA, 1, t=1)[0]
+        ticket = net.HEADER.unpack_from(challenge)[-1]
+        self.assertIsNone(self.live(9, net.PLAZA, 2, ticket, 1))
+        self.assertNotIn(9, self.s.rooms[net.PLAZA])
+        roster = self.live(9, net.PLAZA, 3, ticket, 4.1)[0]
+        self.assertEqual(roster[7], 8)
+        self.assertEqual(net.ENDPOINT.unpack_from(roster, 36)[0], 2)
+
+    def test_round_ends_while_new_player_loads(self):
+        token, _ = self.enter(1, 1)
+        self.assertEqual(self.find(1 << 1), 1)
+        challenge = self.live(2, 1, 1)[0]
+        ticket = net.HEADER.unpack_from(challenge)[-1]
+        self.live(1, 1, 3, token, t=.25, state=81)
+        self.assertIsNone(self.live(2, 1, 2, ticket, .5))
+        self.assertEqual(list(self.s.rooms[1]), [1])
+        self.assertEqual(self.find(1 << 1, .75), 0)
+
+    def test_live_snapshot_and_migration(self):
+        token, initial = self.enter(1, 1, elapsed=183, remaining=417, tags=17)
+        first = net.LIVE.unpack_from(initial, 50)
+        self.assertEqual(first[0], b"NV79")
+        token2, late = self.enter(2, 1, t=.25, elapsed=1, remaining=599)
+        self.assertEqual(net.LIVE.unpack_from(late, 64), first)
+        self.assertEqual(net.POSE.unpack_from(late, 76)[:4], (17, -38, 803, -2899))
+        self.assertEqual(net.POSE.unpack_from(late, 94)[0], 0)
+        self.exchange(packet(net.LEAVE, 1, 3, token), .4)
+        promoted = self.live(2, 1, 3, token2, 1.4, state=80, remaining=599)[0]
+        self.assertEqual(len(promoted), 50+12+16)
+        self.assertEqual(net.LIVE.unpack_from(promoted, 50), (b"NV79", first[1], 184, 417))
+        self.s.expire(6.0)
+        self.assertFalse(self.s.rounds)
+        _, fresh = self.enter(3, 1, t=6.2)
+        self.assertEqual(net.LIVE.unpack_from(fresh, 50)[2:], (0, net.UNKNOWN))
+
+    def test_discovery_ignores_full_ending_expired_and_missing_maps(self):
+        self.assertEqual(self.find(0xffffffff), 0)
+        self.enter(1, 9)
+        token, _ = self.enter(2, 1)
+        self.enter(3, 1)
+        self.assertEqual(self.find(1 << 9), 9)
+        self.assertEqual(self.find(0xffffffff), 1)
+        self.assertEqual(self.find(1 << 2), 0)
+        self.live(2, 1, 3, token, state=81)
+        self.assertEqual(self.find(0xffffffff), 9)
+        self.live(2, 1, 4, token, state=80)
+        for uid in range(4, 10):
+            self.enter(uid, 1)
+        self.assertEqual(self.find(0xffffffff), 9)
+        self.assertEqual(self.find(0xffffffff, 4.2), 0)
+        self.assertFalse(self.s.rooms)
+
     def test_seven_consecutive_host_timeouts(self):
         order = [8, 4, 3, 7, 6, 1, 2, 5]
         tokens = {uid: self.join(uid) for uid in order}
