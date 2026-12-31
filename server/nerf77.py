@@ -1,7 +1,8 @@
-"""Private B77 UDP rendezvous, host election, rotation and fallback relay."""
+"""Private B77/B78 UDP rooms, host election, rotation, relay and WarBot tactics."""
 import argparse
 import hmac
 import ipaddress
+import math
 import os
 from pathlib import Path
 import secrets
@@ -12,6 +13,9 @@ import time
 HEADER = struct.Struct("!4sBBBBIQQQ")
 ENDPOINT = struct.Struct("!Q4sH")
 HELLO, CHALLENGE, ROSTER, PROBE, ACK, STATE, LEAVE = range(1, 8)
+OBSERVE, TACTIC = 8, 9
+OBSERVATION = struct.Struct("!6hHHH")
+PLAN = struct.Struct("!HBB")
 MAGIC = b"NV77"
 NAMES = ("Sequoia", "Orbital", "Barracuda", "Asteroid", "Sky", "Luna")
 MAPS = (["", "PM-Amateur"] + ["PM-" + n for n in NAMES] + ["PM-Champion"]
@@ -25,14 +29,48 @@ def sign(key, body):
     return body + hmac.digest(key, body, "sha256")[:16]
 
 
+def warbot_plan(offset, velocity, speed, hp, enemy_hp):
+    """Intercept a moving target with a straight projectile; time in ms."""
+    distance2 = sum(x*x for x in offset)
+    if hp <= 30 and enemy_hp > hp:
+        pressure = -65
+    elif enemy_hp <= 30 and hp > enemy_hp:
+        pressure = 85
+    elif distance2 < 220**2:
+        pressure = -35
+    elif distance2 > 950**2:
+        pressure = 65
+    else:
+        pressure = 25
+    lead = 0
+    if 100 <= speed <= 20000 and 60**2 <= distance2 <= 4000**2:
+        # |offset + velocity*t| = speed*t. Select the first future contact.
+        a = sum(v*v for v in velocity) - speed*speed
+        b = 2 * sum(x*v for x, v in zip(offset, velocity))
+        det = b*b - 4*a*distance2
+        if a == 0:
+            roots = [-distance2/b] if b < 0 else []
+        elif det >= 0:
+            root = math.sqrt(det)
+            roots = [(-b-root)/(2*a), (-b+root)/(2*a)]
+        else:
+            roots = []
+        t = min((v for v in roots if v > 0), default=0)
+        if t <= 1.2:
+            lead = min(550, round(1000*t))
+    # Leave some of the game's aim error and reduce extrapolation at long range.
+    return lead, 90 if lead < 350 else 76, 100 + pressure
+
+
 class Service:
-    def __init__(self, key, rotation=None, relay_only=False):
+    def __init__(self, key, rotation=None, relay_only=False, hard_bots=True):
         self.key = key
         self.secret = secrets.token_bytes(32)
         self.rooms = {}
         self.next_map = {}
         self.rotation = rotation
         self.relay_only = relay_only
+        self.hard_bots = hard_bots
         self.limit = {}
 
     def cookie(self, addr, map_id, player, bucket):
@@ -105,12 +143,13 @@ class Service:
                 client = room[uid] = dict(addr=addr, cookie=cookie, control=0, sent={}, maps=installed)
             if seq <= client["control"]:
                 return
-            client.update(control=seq, seen=now)
+            client.update(control=seq, seen=now, hard=self.hard_bots and packet[59] == 78)
             if flags and uid == next(iter(room)) and m not in self.next_map:
                 choice = self.choose(m, room)
                 if choice:
                     self.next_map[m] = choice
-            body = HEADER.pack(MAGIC, ROSTER, m, self.next_map.get(m, 0), len(room), seq, 0, uid, cookie)
+            choice = self.next_map.get(m, 0) | (128 if client["hard"] else 0)
+            body = HEADER.pack(MAGIC, ROSTER, m, choice, len(room), seq, 0, uid, cookie)
             for other, member in room.items():
                 ip, port = member["addr"]
                 if self.relay_only:
@@ -119,6 +158,17 @@ class Service:
             return sign(self.key, body), addr
         if not client:
             return
+        if kind == OBSERVE:
+            if (not client["hard"] or cookie != client["cookie"] or target or flags >= 16 or
+                    seq <= client.get("bot_seq", 0)):
+                return
+            obs = OBSERVATION.unpack_from(packet, HEADER.size)
+            if not obs[7] or not obs[8]:
+                return
+            client["bot_seq"] = seq
+            plan = warbot_plan(obs[:3], obs[3:6], *obs[6:])
+            body = HEADER.pack(MAGIC, TACTIC, m, flags, 0, seq, 0, uid, cookie)
+            return sign(self.key, (body + PLAN.pack(*plan)).ljust(64, b"\0")), addr
         if kind == LEAVE and cookie == client["cookie"] and seq > client["control"]:
             del room[uid]
             self.expire(now)
@@ -159,6 +209,8 @@ def main():
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--rotation", help="comma-separated map names; also restricts admission")
     parser.add_argument("--relay-only", action="store_true", help="hide peer endpoints from other clients")
+    parser.add_argument("--bots", choices=("hard", "classic"), default="hard",
+                        help="B78 WarBot tactics (default: hard); classic keeps local game settings")
     args = parser.parse_args()
     if args.init:
         ip = ipaddress.IPv4Address(args.init)
@@ -187,9 +239,9 @@ def main():
             parser.error("use each map only once")
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind((args.bind, port))
-        print(f"NV77 UDP {args.bind}:{port} relay_only={args.relay_only}", flush=True)
+        print(f"NV77 UDP {args.bind}:{port} relay_only={args.relay_only} bots={args.bots}", flush=True)
         try:
-            serve(sock, Service(key, rotation, args.relay_only))
+            serve(sock, Service(key, rotation, args.relay_only, args.bots == "hard"))
         except KeyboardInterrupt:
             pass
 

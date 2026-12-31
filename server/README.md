@@ -1,6 +1,6 @@
-# Host a private B77 connection service on Linux or Windows
+# Host a private B77/B78 connection service on Linux or Windows
 
-Use this service to connect **experimental B77 Vita clients** on different internet connections. You need one reachable PC or VPS, Python 3.9+ and the same private configuration file on every participating Vita. No Python packages or game files are needed on the server.
+Use this service to connect **experimental B77 or B78 Vita clients** on different internet connections. You need one reachable PC or VPS, Python 3.9+ and the same private configuration file on every participating Vita. No Python packages or game files are needed on the server. Existing B77 groups can keep their `online77.txt` file.
 
 The service groups up to eight Vitas per map, elects the longest-connected member as coordinator, announces the next map and relays UDP when a peer connection fails. Each Vita runs its own simulation. **This is an experimental transport.** It does not run the original game, synchronize the whole world or accept original PC clients. For a dedicated game server with PC clients, follow [the original server guide](../docs/PC-DEDICATED-SERVER.md).
 
@@ -37,12 +37,28 @@ Leave the terminal running. The expected message starts with `NV77 UDP 0.0.0.0:2
 ## 3. Connect two Vitas
 
 1. Copy the **same** `online77.txt` privately to `ux0:data/nerfvita/online77.txt` on each console. Do not include it in a public VPK.
-2. Use a compatible B77 build with `online77=1` in `ux0:data/nerfvita/render-B77.cfg`. Earlier versions do not implement this protocol.
+2. Set `online77=1` in `ux0:data/nerfvita/render-B78.cfg` on B78 or `render-B77.cfg` on B77. Use B78 on all consoles to get the same bot settings.
 3. Put one Vita on home Wi-Fi and the other on another network, such as a phone hotspot. Enter the same map, for example `PM-Sequoia`. Map variants have separate rooms.
 4. Inspect `[NET77]` in `ux0:data/nerfvita/nerf.log`. Expect `role=host` on the first Vita, `role=peer` on the second, and `peers=1` on both. After movement, `direct_rx` should increase if a direct path works. `relay_rx` increases when the relay is used. A few relayed packets at startup are normal.
 5. Leave the map on the host. The next longest-connected member takes over. An abrupt disconnect takes about four seconds plus a roster update. The PC service must stay online.
 
-## 4. Choose maps and modes
+## 4. Manage WarBots on B78
+
+Each additional member of the room takes the place of one available local WarBot on each B78 console. With four bots at the start, a second player leaves three active bots, a third leaves two, and one departure brings the number back to three. The room accepts up to eight human players even if all bots have already been replaced. A player dying or switching hosts does not by itself change the count.
+
+The Vita pauses the bot and its weapon, removes the bot from the active pawn list and disables its collision. The bot returns with its saved health once the position is free of other living local pawns. A dropped connection has to expire first. Check `[BOTS78]` in `nerf.log`: `peers` excludes the local player, `reserved` counts paused bots, and `out` and `back` describe the latest change. Map scripts determine how many bots exist. The original scoreboard may still list paused bots.
+
+The default `--bots hard` lets the PC estimate interception time and adjust aggression using distance, target velocity, projectile speed and both health values. B78 increases WarBot skill during local updates and shortens sight intervals in small fights. Aim adjustments apply to supported primary projectiles (`SShot`, `Turbofir`, `MightyMo`) after local visibility and path checks. Weapon damage and projectile speed stay unchanged. Each Vita sends at most 20 requests per second across all bots (1,600 bytes/s each way, excluding network headers). The server never receives a game save or controls movement directly.
+
+To keep the original tactics while retaining automatic replacement:
+
+```bash
+python3 nerf77.py --bind 0.0.0.0 --bots classic
+```
+
+For one console, set `pc_bots78=0` in `render-B78.cfg` and restart the game. In hard mode look for `[NET77] pc_bots=hard`, `bot_requests`, `plans` and `aimed`. Late plans expire; loss of the server restores local tactics. B77 clients keep their original bot behavior. Bot identities, pickups, objectives, damage and the original score remain local and can differ between consoles. Remote avatars use the separate experimental `TAGS` counter.
+
+## 5. Choose maps and modes
 
 The default rotation alternates stock PointBlast (`PM-`), SpeedBlast (`AR-`) and BallBlast (`SH-`) maps. To restrict admission and define your own order:
 
@@ -52,7 +68,7 @@ python3 nerf77.py --bind 0.0.0.0 --rotation PM-Sequoia,AR-Sequoia,SH-Sequoia,PM-
 
 On Windows use `py -3` in place of `python3`. Enter map names without `.nrf`. A single entry pins the service to one map. The service selects the next installed map reported by every current member when the coordinator signals the end of a round. Keep `arena_rotation77=1` on every Vita. Local game scripts can initiate their own travel first. No maps are downloaded. The server never sends filenames or console commands.
 
-## 5. Optional: run unattended on Linux
+## 6. Optional: run unattended on Linux
 
 Use a systemd system with credential support (version 247+). Run these commands from the `server` directory after creating the private file. Stop any foreground instance first.
 

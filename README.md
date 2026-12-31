@@ -13,7 +13,7 @@ The port runs at **960 × 544** on PlayStation Vita. In a B73 hardware test, 55,
 ## Hosting multiplayer
 
 - [Dedicated game server for PC clients](docs/PC-DEDICATED-SERVER.md) — Windows setup, an experimental Wine option on Linux, maps, game modes and internet access.
-- [B77 private connection service for Vita clients](server/README.md) — Windows or Linux, optional systemd service, UDP peer discovery, host election, map rotation and relay. This requires a compatible experimental B77 client. The service does not simulate gameplay.
+- [Private connection service for B77 and B78 Vita clients](server/README.md) — Windows or Linux, optional systemd service, UDP peer discovery, host election, map rotation and relay. B78 adds PC-assisted WarBot tactics and automatic bot replacement. Each Vita still simulates its own game.
 
 ## Credits and acknowledgements
 
