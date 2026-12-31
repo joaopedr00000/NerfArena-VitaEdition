@@ -10,6 +10,10 @@ The port runs at **960 × 544** on PlayStation Vita. In a B73 hardware test, 55,
 
 [Support development on Ko-fi](https://ko-fi.com/joaopedr00000)
 
+## Hosting multiplayer
+
+[How to run a dedicated Nerf ArenaBlast server on a Windows PC](docs/PC-DEDICATED-SERVER.md) — choose maps and modes, test locally, and let friends join from another network. The original PC server requires compatible PC clients. The guide explains Vita compatibility separately.
+
 ## Credits and acknowledgements
 
 This port would not be possible without the work of the original developers and the open-source PS Vita community.
